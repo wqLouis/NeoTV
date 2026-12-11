@@ -43,6 +43,14 @@ pub struct FavouriteItem {
     pub added_at: i64,
 }
 
+/// A browse filter combination the user pinned to the sidebar.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PinnedFilter {
+    pub id: String,
+    pub label: String,
+    pub query: String,
+}
+
 /// On-disk envelope: `{ "items": [...] }`.
 #[derive(Debug, Serialize, Deserialize)]
 struct Document<T> {
@@ -205,6 +213,37 @@ impl Storage {
 fn save<T: Serialize>(path: &Path, items: &[T]) {
     if let Err(err) = write_document(path, items) {
         warn!("Cannot save {}: {err}", path.display());
+    }
+}
+
+/// Sidebar pinned filters: a small list that must survive app updates and the
+/// webview's cache being cleared, so it lives next to history and favourites.
+pub struct PinsStorage {
+    path: PathBuf,
+    pins: RwLock<Vec<PinnedFilter>>,
+}
+
+impl PinsStorage {
+    pub fn new(data_dir: PathBuf) -> Self {
+        let path = data_dir.join("pins.json");
+        let pins = read_document(&path).unwrap_or_default();
+        if !pins.is_empty() {
+            info!("Loaded {} pinned filters", pins.len());
+        }
+        Self {
+            path,
+            pins: RwLock::new(pins),
+        }
+    }
+
+    pub fn load(&self) -> Vec<PinnedFilter> {
+        self.pins.read().clone()
+    }
+
+    pub fn save(&self, pins: Vec<PinnedFilter>) {
+        let mut guard = self.pins.write();
+        *guard = pins;
+        save(&self.path, &guard);
     }
 }
 

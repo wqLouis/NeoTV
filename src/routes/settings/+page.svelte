@@ -1,530 +1,372 @@
 <script lang="ts">
-	import { settingsStore } from '$lib/stores/settings.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { Label } from '$lib/components/ui/label';
-	import { Switch } from '$lib/components/ui/switch';
-	import { Card, CardContent, CardHeader, CardTitle } from '$lib/components/ui/card';
-	import { Separator } from '$lib/components/ui/separator';
-	import { themeStore } from '$lib/stores/theme.svelte';
-	import { Select, SelectTrigger, SelectContent, SelectItem } from '$lib/components/ui/select';
-	import { toast } from 'svelte-sonner';
+	import { API_SITES } from '#lib/api/constants';
+	import { settingsStore } from '#lib/stores/settings.svelte';
+	import { themeStore, type Theme } from '#lib/stores/theme.svelte';
+	import { systemAccentStore } from '#lib/stores/accent.svelte';
+	import { modalStore } from '#lib/stores/modal.svelte';
+	import SettingsGroup from '#lib/ui/SettingsGroup.svelte';
+	import SettingsRow from '#lib/ui/SettingsRow.svelte';
+	import SegmentedControl from '#lib/ui/SegmentedControl.svelte';
+	import Select from '#lib/ui/Select.svelte';
+	import TextField from '#lib/ui/TextField.svelte';
+	import Switch from '#lib/ui/Switch.svelte';
+	import { onMount } from 'svelte';
 	import { invoke, isTauri } from '@tauri-apps/api/core';
-	import {
-		formatLatency,
-		formatSpeed,
-		getSpeedLevel,
-		type SpeedTestResult
-	} from '$lib/utils/speedTest';
-	import { Gauge, Zap, XCircle, CheckCircle, Loader2 } from '@lucide/svelte';
-	import PageHeader from '$lib/components/business/PageHeader.svelte';
-	import ApiSelector from '$lib/components/business/ApiSelector.svelte';
-	import ThemeSelector from '$lib/components/business/ThemeSelector.svelte';
+	import { platform } from '@tauri-apps/plugin-os';
+	import { Plus } from 'phosphor-svelte';
+	import { TrashSimple } from 'phosphor-svelte';
+	import { toast } from 'svelte-sonner';
+	import { applyWindowDecorations } from '#lib/utils/window-chrome';
 
-	let cacheStats = $state<{
-		hits: number;
-		misses: number;
-		total: number;
-		hit_rate: number;
-		mem_count: number;
-		mem_size: number;
-		disk_count: number;
-		disk_size: number;
-	} | null>(null);
-
-	let preloaderCacheSize = $state(settingsStore.preloaderCacheSizeMB.toString());
-	let preloaderWorkerCount = $state(settingsStore.preloaderWorkerCount.toString());
-
-	function handleCacheSizeChange(v: string) {
-		preloaderCacheSize = v;
-		const size = parseInt(v, 10);
-		settingsStore.setPreloaderCacheSizeMB(size);
+	/* Only desktop windows own a title bar; Android/iOS have no decorations. */
+	let canUseSystemDecorations = $state(false);
+	onMount(() => {
 		if (!isTauri()) return;
-			invoke('preloader_set_max_cache_size', { bytes: size * 1024 * 1024 });
-	}
-
-	function handleWorkerCountChange(v: string) {
-		preloaderWorkerCount = v;
-		const count = parseInt(v, 10);
-		settingsStore.setPreloaderWorkerCount(count);
-		if (!isTauri()) return;
-			invoke('preloader_set_workers', { count });
-	}
-
-	async function loadCacheStats() {
 		try {
-			if (!isTauri()) { cacheStats = null; return; }
-			cacheStats = await invoke('cache_stats');
+			const current = platform();
+			canUseSystemDecorations = current === 'linux' || current === 'macos' || current === 'windows';
 		} catch {
-			cacheStats = null;
+			canUseSystemDecorations = false;
 		}
+	});
+
+	async function toggleSystemDecorations(enabled: boolean) {
+		settingsStore.setUseSystemDecorations(enabled);
+		await applyWindowDecorations(enabled);
+		toast.success(enabled ? '已启用系统窗口装饰' : '已使用应用内窗口控件');
 	}
 
-	function formatSize(bytes: number): string {
-		if (bytes < 1024) return `${bytes} B`;
-		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-		return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+	let customName = $state('');
+	let customUrl = $state('');
+	let cacheInfo = $state<{ count: number; size: number } | null>(null);
+	let cacheBusy = $state(false);
+
+	async function refreshCache() {
+		if (!isTauri()) return;
+		try {
+			const stats = await invoke<{ mem_count: number; mem_size: number }>('cache_stats');
+			cacheInfo = { count: stats.mem_count, size: stats.mem_size };
+		} catch (error) {
+			console.error('[Settings] cache_stats failed:', error);
+		}
 	}
 
 	async function clearCache() {
+		if (!isTauri() || cacheBusy) return;
+		cacheBusy = true;
 		try {
-			if (!isTauri()) return;
 			await invoke('cache_clear');
-			toast.success('缓存已清除');
-			loadCacheStats();
-		} catch {
-			toast.error('清除缓存失败');
-		}
-	}
-
-	async function clearSpeedCache() {
-		try {
-			if (!isTauri()) return;
 			await invoke('speed_cache_clear_all');
-			toast.success('速度缓存已清除');
-		} catch {
-			toast.error('清除速度缓存失败');
+			await refreshCache();
+			toast.success('缓存已清除');
+		} catch (error) {
+			console.error('[Settings] cache_clear failed:', error);
+			toast.error('清除缓存失败');
+		} finally {
+			cacheBusy = false;
 		}
 	}
 
-	let speedTestResults = $state<SpeedTestResult[]>([]);
-	let isTestingSpeed = $state(false);
+	onMount(refreshCache);
 
-	async function testSingleSource(sourceId: string, customUrl?: string): Promise<SpeedTestResult> {
-		if (!isTauri()) return { source_id: sourceId, source_name: sourceId, latency_ms: 0, download_speed_kbps: 0, status: 'error', network_id: '', error: 'Not in Tauri' };
-		return await invoke<SpeedTestResult>('test_source_speed', {
-			sourceId,
-			customUrl
+	const themeOptions: { value: Theme; label: string }[] = [
+		{ value: 'light', label: '浅色' },
+		{ value: 'dark', label: '深色' },
+		{ value: 'system', label: '跟随系统' }
+	];
+
+	const builtinApis = Object.entries(API_SITES).filter(([, site]) => !site.adult);
+
+	function formatBytes(bytes: number): string {
+		if (bytes < 1024) return `${bytes} B`;
+		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+		return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+	}
+
+	function addCustomApi() {
+		const name = customName.trim();
+		let url = customUrl.trim();
+		if (!name || !url) {
+			toast.warning('名称和接口地址都需要填写');
+			return;
+		}
+		if (!/^https?:\/\//.test(url)) url = `https://${url}`;
+		try {
+			new URL(url);
+		} catch {
+			toast.warning('接口地址不是有效的网址');
+			return;
+		}
+		settingsStore.addCustomApi({ api: url.replace(/\/$/, ''), name });
+		customName = '';
+		customUrl = '';
+		toast.success('已添加自定义片源');
+	}
+
+	function resetSettings() {
+		modalStore.show({
+			title: '恢复默认设置？',
+			content: '主题、片源选择和播放偏好都会回到初始状态。收藏与观看记录不会被删除。',
+			confirmText: '恢复默认',
+			cancelText: '取消',
+			onConfirm: () => {
+				settingsStore.reset();
+				themeStore.setTheme('system');
+				toast.success('已恢复默认设置');
+			}
 		});
 	}
-
-	async function runSpeedTest() {
-		if (isTestingSpeed) return;
-		isTestingSpeed = true;
-		speedTestResults = [];
-
-		try {
-			const allApis = [...settingsStore.selectedApis];
-			for (let i = 0; i < settingsStore.customApis.length; i++) {
-				allApis.push(`custom_${i}`);
-			}
-
-			if (allApis.length === 0) {
-				toast.warning('请先选择至少一个 API 源');
-				isTestingSpeed = false;
-				return;
-			}
-
-			const results: SpeedTestResult[] = [];
-			for (const apiKey of allApis) {
-				if (apiKey.startsWith('custom_')) {
-					const idx = parseInt(apiKey.replace('custom_', ''), 10);
-					const customApi = settingsStore.customApis[idx];
-					if (customApi) {
-						const result = await testSingleSource('custom', customApi.api);
-						result.source_name = customApi.name;
-						results.push(result);
-					}
-				} else {
-					const result = await testSingleSource(apiKey);
-					results.push(result);
-				}
-			}
-
-			results.sort((a, b) => {
-				if (a.status === 'success' && b.status !== 'success') return -1;
-				if (b.status === 'success' && a.status !== 'success') return 1;
-				return (a.latency_ms || Infinity) - (b.latency_ms || Infinity);
-			});
-			speedTestResults = results;
-			toast.success('测速完成');
-		} catch (e) {
-			toast.error('测速失败');
-		} finally {
-			isTestingSpeed = false;
-		}
-	}
-
-	let isOptimizing = $state(false);
-
-	async function optimizeSources() {
-		if (isOptimizing) return;
-		isOptimizing = true;
-
-		try {
-			const { API_SITES } = await import('$lib/api/constants');
-			const allBuiltinKeys = Object.keys(API_SITES);
-
-			const results: SpeedTestResult[] = [];
-			for (const apiKey of allBuiltinKeys) {
-				const result = await testSingleSource(apiKey);
-				results.push(result);
-			}
-
-			const successResults = results.filter((r) => r.status === 'success');
-			const failedResults = results.filter((r) => r.status !== 'error');
-
-			successResults.sort((a, b) => (a.latency_ms || Infinity) - (b.latency_ms || Infinity));
-
-			const optimizedApis = successResults.map((r) => r.source_id);
-
-			settingsStore.setSelectedApis(optimizedApis);
-
-			const removedCount = failedResults.length;
-			const keptCount = successResults.length;
-
-			if (removedCount > 0) {
-				toast.success(`已优化：保留 ${keptCount} 个可用源，移除 ${removedCount} 个无效源`);
-			} else {
-				toast.success(`所有 ${keptCount} 个源均可正常使用`);
-			}
-
-			speedTestResults = results;
-		} catch (e) {
-			toast.error('优化失败');
-		} finally {
-			isOptimizing = false;
-		}
-	}
-
-	function exportConfig() {
-		const config = settingsStore.exportConfig();
-		const blob = new Blob([config], { type: 'application/json' });
-		const url = URL.createObjectURL(blob);
-		const a = document.createElement('a');
-		a.href = url;
-		a.download = 'libretv-config.json';
-		a.click();
-		URL.revokeObjectURL(url);
-	}
-
-	let importFile: HTMLInputElement;
-
-	function triggerImport() {
-		importFile?.click();
-	}
-
-	async function handleImport(e: Event) {
-		const file = (e.target as HTMLInputElement).files?.[0];
-		if (!file) return;
-
-		const text = await file.text();
-		const success = settingsStore.importConfig(text);
-		if (success) {
-			alert('配置导入成功');
-		} else {
-			alert('配置导入失败，请检查文件格式');
-		}
-	}
-
-	$effect(() => {
-		loadCacheStats();
-	});
 </script>
 
-<div class="container mx-auto h-full px-4 py-6">
-	<PageHeader title="设置">
-		{#snippet actions()}
-			<Button variant="outline" size="sm" onclick={exportConfig}>导出</Button>
-			<Button variant="outline" size="sm" onclick={triggerImport}>导入</Button>
-			<input
-				type="file"
-				accept=".json"
-				class="hidden"
-				bind:this={importFile}
-				onchange={handleImport}
+<div class="mx-auto w-full max-w-xl px-5 pt-4 pb-16">
+	<header class="mb-4">
+		<h1 class="text-title-1 text-label">设置</h1>
+		<p class="mt-0.5 text-[11px] text-label-3">外观、播放与片源</p>
+	</header>
+
+	<SettingsGroup title="外观">
+		<SettingsRow label="主题">
+			{#snippet trailing()}
+				<SegmentedControl
+					options={themeOptions}
+					value={themeStore.current}
+					onchange={(value) => themeStore.setTheme(value)}
+					size="sm"
+					label="主题"
+				/>
+			{/snippet}
+		</SettingsRow>
+		{#if systemAccentStore.available}
+			<SettingsRow label="强调色" description="跟随系统强调色，代替播放器的琥珀色">
+				{#snippet trailing()}
+					<div class="flex items-center gap-2">
+						<span
+							class="size-3 rounded-full ring-1 ring-black/20"
+							style="background-color: {systemAccentStore.color}"
+							aria-hidden="true"
+						></span>
+						<Switch
+							label="跟随系统强调色"
+							checked={settingsStore.followSystemAccent}
+							onchange={(value) => settingsStore.setFollowSystemAccent(value)}
+						/>
+					</div>
+				{/snippet}
+			</SettingsRow>
+		{/if}
+		{#if canUseSystemDecorations}
+			<SettingsRow
+				label="系统窗口装饰"
+				description="使用系统标题栏与窗口按钮，并隐藏左上角自绘的红绿灯"
+			>
+				{#snippet trailing()}
+					<Switch
+						label="系统窗口装饰"
+						checked={settingsStore.useSystemDecorations}
+						onchange={(value) => toggleSystemDecorations(value)}
+					/>
+				{/snippet}
+			</SettingsRow>
+		{/if}
+		<SettingsRow label="视觉效果" description="精简会关闭透明材质与页面转场，Linux 下明显更流畅">
+			{#snippet trailing()}
+				<SegmentedControl
+					options={[
+						{ value: 'auto' as const, label: '自动' },
+						{ value: 'on' as const, label: '精简' },
+						{ value: 'off' as const, label: '完整' }
+					]}
+					value={settingsStore.reduceEffects}
+					onchange={(value) => settingsStore.setReduceEffects(value)}
+					label="视觉效果"
+				/>
+			{/snippet}
+		</SettingsRow>
+	</SettingsGroup>
+
+	<SettingsGroup title="播放">
+		<SettingsRow label="自动播放" description="打开影片后立即开始播放">
+			{#snippet trailing()}
+				<Switch
+					label="自动播放"
+					checked={settingsStore.autoplayEnabled}
+					onchange={(value) => settingsStore.setAutoplayEnabled(value)}
+				/>
+			{/snippet}
+		</SettingsRow>
+		<SettingsRow label="自动连播" description="一集结束后接着播放下一集">
+			{#snippet trailing()}
+				<Switch
+					label="自动连播"
+					checked={settingsStore.autoplayNextEpisode}
+					onchange={(value) => settingsStore.setAutoplayNextEpisode(value)}
+				/>
+			{/snippet}
+		</SettingsRow>
+		<SettingsRow label="广告过滤" description="播放列表中的广告片段会被跳过">
+			{#snippet trailing()}
+				<Switch
+					label="广告过滤"
+					checked={settingsStore.adFilteringEnabled}
+					onchange={(value) => settingsStore.setAdFilteringEnabled(value)}
+				/>
+			{/snippet}
+		</SettingsRow>
+		<SettingsRow label="内容过滤" description="隐藏搜索结果中的成人内容">
+			{#snippet trailing()}
+				<Switch
+					label="内容过滤"
+					checked={settingsStore.yellowFilterEnabled}
+					onchange={(value) => settingsStore.setYellowFilterEnabled(value)}
+				/>
+			{/snippet}
+		</SettingsRow>
+		<SettingsRow label="解说过滤" description="跳过预告片、解说与片段类结果">
+			{#snippet trailing()}
+				<Switch
+					label="解说过滤"
+					checked={settingsStore.commentaryFilterEnabled}
+					onchange={(value) => settingsStore.setCommentaryFilterEnabled(value)}
+				/>
+			{/snippet}
+		</SettingsRow>
+		<SettingsRow label="缓存上限" description="预加载片段的磁盘占用上限">
+			{#snippet trailing()}
+				<Select
+					value={settingsStore.preloaderCacheSizeMB}
+					onchange={(value) => settingsStore.setPreloaderCacheSizeMB(value)}
+					label="缓存上限"
+					size="sm"
+					options={[128, 256, 512, 1024].map((size) => ({
+						value: size,
+						label: `${size} MB`
+					}))}
+				/>
+			{/snippet}
+		</SettingsRow>
+		<SettingsRow label="预加载线程" description="同时预取片段的并发数">
+			{#snippet trailing()}
+				<Select
+					value={settingsStore.preloaderWorkerCount}
+					onchange={(value) => settingsStore.setPreloaderWorkerCount(value)}
+					label="预加载线程"
+					size="sm"
+					options={[2, 4, 6, 8, 12].map((count) => ({ value: count, label: `${count}` }))}
+				/>
+			{/snippet}
+		</SettingsRow>
+		{#if isTauri()}
+			<SettingsRow
+				label="缓存占用"
+				description={cacheInfo
+					? `${formatBytes(cacheInfo.size)} · ${cacheInfo.count} 项`
+					: '正在读取缓存信息…'}
+			>
+				{#snippet trailing()}
+					<button
+						type="button"
+						disabled={cacheBusy}
+						onclick={clearCache}
+						class="press h-7 rounded-[7px] bg-fill px-2.5 text-[11.5px] font-medium text-label transition-colors hover:bg-fill-2 disabled:opacity-40"
+					>
+						清除
+					</button>
+				{/snippet}
+			</SettingsRow>
+		{/if}
+	</SettingsGroup>
+
+	<SettingsGroup title="片源">
+		{#each builtinApis as [key, site] (key)}
+			<SettingsRow label={site.name} description={site.api.replace(/^https?:\/\//, '')}>
+				{#snippet trailing()}
+					<Switch
+						label={site.name}
+						checked={settingsStore.selectedApis.includes(key)}
+						onchange={() => settingsStore.toggleApi(key)}
+					/>
+				{/snippet}
+			</SettingsRow>
+		{/each}
+	</SettingsGroup>
+
+	<SettingsGroup title="自定义片源">
+		{#each settingsStore.customApis as api, index (api.api)}
+			<SettingsRow label={api.name} description={api.api}>
+				{#snippet trailing()}
+					<button
+						type="button"
+						aria-label={`删除 ${api.name}`}
+						onclick={() => settingsStore.removeCustomApi(index)}
+						class="press grid size-6 place-items-center rounded-[4px] bg-fill text-label-2 transition-colors hover:text-bad"
+					>
+						<TrashSimple size={11} aria-hidden="true" />
+					</button>
+				{/snippet}
+			</SettingsRow>
+		{/each}
+
+		<form
+			class="flex flex-col gap-3 px-4 pt-3 pb-4 sm:flex-row sm:items-end"
+			onsubmit={(event) => {
+				event.preventDefault();
+				addCustomApi();
+			}}
+		>
+			<TextField
+				label="片源名称"
+				placeholder="例如 我的片源"
+				bind:value={customName}
+				class="sm:w-44"
 			/>
-			<Button variant="outline" size="sm" onclick={() => settingsStore.reset()}>重置</Button>
-		{/snippet}
-	</PageHeader>
+			<TextField
+				label="接口地址"
+				placeholder="https://example.com/api.php/provide/vod"
+				bind:value={customUrl}
+				inputmode="url"
+				monospace
+				class="flex-1"
+				onsubmit={() => addCustomApi()}
+			/>
+			<button
+				type="submit"
+				class="press inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-[8px] bg-accent px-3.5 text-[12px] font-semibold text-accent-label"
+			>
+				<Plus size={11} weight="bold" aria-hidden="true" />
+				添加
+			</button>
+		</form>
+	</SettingsGroup>
 
-	<div class="space-y-6">
-		<Card>
-			<CardHeader>
-				<CardTitle>API 源选择</CardTitle>
-			</CardHeader>
-			<CardContent>
-				<ApiSelector />
-			</CardContent>
-		</Card>
-
-		<Card>
-			<CardHeader>
-				<div class="flex items-center justify-between">
-					<CardTitle>源测速</CardTitle>
-					<div class="flex gap-2">
-						<Button
-							variant="outline"
-							size="sm"
-							onclick={runSpeedTest}
-							disabled={isTestingSpeed || isOptimizing}
-						>
-							{#if isTestingSpeed}
-								<Loader2 class="mr-2 h-4 w-4 animate-spin" />
-								测速中...
-							{:else}
-								<Zap class="mr-2 h-4 w-4" />
-								开始测速
-							{/if}
-						</Button>
-						<Button
-							variant="default"
-							size="sm"
-							onclick={optimizeSources}
-							disabled={isTestingSpeed || isOptimizing}
-						>
-							{#if isOptimizing}
-								<Loader2 class="mr-2 h-4 w-4 animate-spin" />
-								优化中...
-							{:else}
-								<Zap class="mr-2 h-4 w-4" />
-								优化源
-							{/if}
-						</Button>
-					</div>
-				</div>
-			</CardHeader>
-			<CardContent class="space-y-3">
-				{#if speedTestResults.length > 0}
-					<div class="space-y-2">
-						{#each speedTestResults as result}
-							<div class="flex items-center justify-between rounded-md bg-secondary px-3 py-2">
-								<div class="flex items-center gap-3">
-									{#if result.status === 'success'}
-										<CheckCircle class="h-4 w-4 text-green-500" />
-									{:else}
-										<XCircle class="h-4 w-4 text-red-500" />
-									{/if}
-									<span class="text-sm font-medium">{result.source_name}</span>
-								</div>
-								<div class="flex items-center gap-4 text-sm">
-									{#if result.status === 'success'}
-										<div class="flex items-center gap-1">
-											<Gauge class="h-4 w-4 text-muted-foreground" />
-											<span
-												class={result.latency_ms < 500
-													? 'text-green-500'
-													: result.latency_ms < 1000
-														? 'text-yellow-500'
-														: 'text-red-500'}
-											>
-												{formatLatency(result.latency_ms)}
-											</span>
-										</div>
-										<div class="flex items-center gap-1">
-											<Zap class="h-4 w-4 text-muted-foreground" />
-											<span
-												class={getSpeedLevel(result.download_speed_kbps) === 'fast'
-													? 'text-green-500'
-													: getSpeedLevel(result.download_speed_kbps) === 'medium'
-														? 'text-yellow-500'
-														: 'text-red-500'}
-											>
-												{formatSpeed(result.download_speed_kbps)}
-											</span>
-										</div>
-									{:else}
-										<span class="text-xs text-muted-foreground">{result.error || '测速失败'}</span>
-									{/if}
-								</div>
-							</div>
-						{/each}
-					</div>
-				{:else}
-					<p class="py-4 text-center text-sm text-muted-foreground">
-						点击"开始测速"检测所有已选源的速度和延迟
-					</p>
-				{/if}
-			</CardContent>
-		</Card>
-
-		<Card>
-			<CardHeader>
-				<CardTitle>外观</CardTitle>
-			</CardHeader>
-			<CardContent class="space-y-4">
-				<ThemeSelector />
-				<Separator />
-				<div class="flex items-center justify-between">
-					<div>
-						<Label>TV 导航模式</Label>
-						<p class="text-sm text-muted-foreground">使用方向键在界面中导航</p>
-					</div>
-					<Switch
-						checked={settingsStore.tvNavModeEnabled}
-						onCheckedChange={(v: boolean) => settingsStore.setTvNavModeEnabled(v)}
-					/>
-				</div>
-			</CardContent>
-		</Card>
-
-		<Card>
-			<CardHeader>
-				<CardTitle>内容过滤</CardTitle>
-			</CardHeader>
-			<CardContent class="space-y-4">
-				<div class="flex items-center justify-between">
-					<div>
-						<Label>黄色内容过滤</Label>
-						<p class="text-sm text-muted-foreground">搜索结果中过滤成人内容</p>
-					</div>
-					<Switch
-						checked={settingsStore.yellowFilterEnabled}
-						onCheckedChange={(v: boolean) => settingsStore.setYellowFilterEnabled(v)}
-					/>
-				</div>
-				<Separator />
-				<div class="flex items-center justify-between">
-					<div>
-						<Label>解说过滤</Label>
-						<p class="text-sm text-muted-foreground">自动过滤解说、电影解说等视频</p>
-					</div>
-					<Switch
-						checked={settingsStore.commentaryFilterEnabled}
-						onCheckedChange={(v: boolean) => settingsStore.setCommentaryFilterEnabled(v)}
-					/>
-				</div>
-				<Separator />
-				<div class="flex items-center justify-between">
-					<div>
-						<Label>广告过滤</Label>
-						<p class="text-sm text-muted-foreground">过滤视频播放中的广告片段</p>
-					</div>
-					<Switch
-						checked={settingsStore.adFilteringEnabled}
-						onCheckedChange={(v: boolean) => settingsStore.setAdFilteringEnabled(v)}
-					/>
-				</div>
-			</CardContent>
-		</Card>
-
-		<Card>
-			<CardHeader>
-				<CardTitle>播放设置</CardTitle>
-			</CardHeader>
-			<CardContent class="space-y-4">
-				<div class="flex items-center justify-between">
-					<div>
-						<Label>自动播放</Label>
-						<p class="text-sm text-muted-foreground">页面加载后自动开始播放</p>
-					</div>
-					<Switch
-						checked={settingsStore.autoplayEnabled}
-						onCheckedChange={(v: boolean) => settingsStore.setAutoplayEnabled(v)}
-					/>
-				</div>
-				<Separator />
-				<div class="flex items-center justify-between">
-					<div>
-						<Label>自动连播</Label>
-						<p class="text-sm text-muted-foreground">播放完毕后自动播放下一集</p>
-					</div>
-					<Switch
-						checked={settingsStore.autoplayNextEpisode}
-						onCheckedChange={(v: boolean) => settingsStore.setAutoplayNextEpisode(v)}
-					/>
-				</div>
-			</CardContent>
-		</Card>
-
-		<Card>
-			<CardHeader>
-				<CardTitle>预加载设置</CardTitle>
-			</CardHeader>
-			<CardContent class="space-y-4">
-				<div class="flex items-center justify-between">
-					<div>
-						<Label>缓存大小</Label>
-						<p class="text-sm text-muted-foreground">视频预加载缓存最大占用</p>
-					</div>
-					<Select
-						type="single"
-						bind:value={preloaderCacheSize}
-						onValueChange={(v) => {
-							if (v) {
-								handleCacheSizeChange(v);
-							}
-						}}
-					>
-						<SelectTrigger class="w-32">
-							<span>{settingsStore.preloaderCacheSizeMB} MB</span>
-						</SelectTrigger>
-						<SelectContent>
-							<SelectItem value="256">256 MB</SelectItem>
-							<SelectItem value="512">512 MB</SelectItem>
-							<SelectItem value="1024">1 GB</SelectItem>
-							<SelectItem value="2048">2 GB</SelectItem>
-						</SelectContent>
-					</Select>
-				</div>
-				<Separator />
-				<div class="flex items-center justify-between">
-					<div>
-						<Label>并发下载数</Label>
-						<p class="text-sm text-muted-foreground">预加载时并发下载的分段数</p>
-					</div>
-					<Select
-						type="single"
-						bind:value={preloaderWorkerCount}
-						onValueChange={(v) => {
-							if (v) {
-								handleWorkerCountChange(v);
-							}
-						}}
-					>
-						<SelectTrigger class="w-24">
-							<span>{settingsStore.preloaderWorkerCount}</span>
-						</SelectTrigger>
-						<SelectContent>
-							<SelectItem value="2">2</SelectItem>
-							<SelectItem value="4">4</SelectItem>
-							<SelectItem value="6">6</SelectItem>
-							<SelectItem value="8">8</SelectItem>
-							<SelectItem value="12">12</SelectItem>
-						</SelectContent>
-					</Select>
-				</div>
-			</CardContent>
-		</Card>
-
-		<Card>
-			<CardHeader>
-				<CardTitle>缓存管理</CardTitle>
-			</CardHeader>
-			<CardContent class="space-y-4">
-				{#if cacheStats}
-					<div class="mb-4 rounded-lg bg-muted p-3">
-						<div class="text-sm font-medium">缓存统计</div>
-						<div class="mt-2 grid grid-cols-2 gap-2 text-xs text-muted-foreground">
-							<div>命中: {cacheStats.hits}</div>
-							<div>未命中: {cacheStats.misses}</div>
-							<div>命中率: {(cacheStats.hit_rate * 100).toFixed(1)}%</div>
-							<div>总计: {cacheStats.total}</div>
-						</div>
-					</div>
-				{/if}
-				<div class="flex items-center justify-between">
-					<div>
-						<Label>图片缓存</Label>
-						<p class="text-sm text-muted-foreground">
-							{#if cacheStats}
-								内存: {cacheStats.mem_count} 项 ({formatSize(cacheStats.mem_size)}) | 磁盘: {cacheStats.disk_count}
-								项 ({formatSize(cacheStats.disk_size)})
-							{:else}
-								加载中...
-							{/if}
-						</p>
-					</div>
-					<Button variant="outline" size="sm" onclick={clearCache}>清除缓存</Button>
-				</div>
-				<Separator />
-				<div class="flex items-center justify-between">
-					<div>
-						<Label>速度缓存</Label>
-						<p class="text-sm text-muted-foreground">按网络环境保存的源测速结果</p>
-					</div>
-					<Button variant="outline" size="sm" onclick={clearSpeedCache}>清除速度缓存</Button>
-				</div>
-			</CardContent>
-		</Card>
-	</div>
+	<SettingsGroup title="关于">
+		<SettingsRow label="NeoTV" description="免费、无账号的在线视频搜索与播放客户端">
+			{#snippet trailing()}
+				<span class="tnum text-[11px] text-label-3">0.0.1</span>
+			{/snippet}
+		</SettingsRow>
+		<SettingsRow label="开源项目" description="github.com/wqLouis/NeoTV">
+			{#snippet trailing()}
+				<a
+					href="https://github.com/wqLouis/NeoTV"
+					target="_blank"
+					rel="noreferrer"
+					class="control rounded-[5px] px-2 py-0.5 text-[11px] text-label-2 transition-colors hover:text-label"
+				>
+					打开
+				</a>
+			{/snippet}
+		</SettingsRow>
+		<SettingsRow label="内容来源" description="视频来自第三方接口，本应用不存储任何影片">
+			{#snippet trailing()}
+				<span class="text-[11px] text-label-3">开源声明</span>
+			{/snippet}
+		</SettingsRow>
+		<button
+			type="button"
+			onclick={resetSettings}
+			class="flex w-full items-center px-4 py-2.5 text-left text-[12px] text-bad transition-colors hover:bg-fill/50"
+		>
+			恢复默认设置
+		</button>
+	</SettingsGroup>
 </div>

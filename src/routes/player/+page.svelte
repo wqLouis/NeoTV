@@ -1,18 +1,19 @@
 <script lang="ts">
-	import { page } from '$app/stores';
+	import { page } from '$app/state';
+	import { resolve } from '$app/paths';
+	import { SvelteSet } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
 	import { onMount, onDestroy } from 'svelte';
 	import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 	import { invoke, isTauri } from '@tauri-apps/api/core';
-	import { settingsStore } from '$lib/stores/settings.svelte';
-	import { historyStore } from '$lib/stores/history.svelte';
-	import { parsePlayUrl, getVideoDetail, type VideoDetail } from '$lib/api/search';
-	import VideoPlayer from '$lib/components/VideoPlayer.svelte';
-	import VideoSourceOverlay from '$lib/components/VideoSourceOverlay.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { AlertCircle } from '@lucide/svelte';
+	import { settingsStore } from '#lib/stores/settings.svelte';
+	import { historyStore } from '#lib/stores/history.svelte';
+	import { parsePlayUrl, getVideoDetail } from '#lib/api/search';
+	import VideoPlayer from '#lib/components/VideoPlayer.svelte';
+	import VideoSourceOverlay from '#lib/components/VideoSourceOverlay.svelte';
+	import { WarningCircle, CircleNotch } from 'phosphor-svelte';
 	import { toast } from 'svelte-sonner';
-	import type { DoubanSubject } from '$lib/api/douban';
+	import type { DoubanSubject } from '#lib/api/douban';
 
 	interface AvailableSource {
 		source_code: string;
@@ -30,7 +31,6 @@
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 	let autoplayEnabled = $state(true);
-	let videoDetail = $state<VideoDetail | null>(null);
 	let containerEl: HTMLDivElement;
 
 	let playerType: 'native' | 'hls' = $state('native');
@@ -40,12 +40,16 @@
 	let overlaySubject = $state<DoubanSubject | null>(null);
 	let availableSources = $state<AvailableSource[]>([]);
 	let currentSourceIndex = $state(0);
-	let failedSources = $state<Set<string>>(new Set());
+	const failedSources = new SvelteSet<string>();
 
 	function isMobileDevice(): boolean {
 		if (typeof navigator === 'undefined') return true;
-		const ua = navigator.userAgent.toLowerCase();
-		return /android|webos|iphone|ipad|ipod|blackberry|iemobile|opera mini/i.test(ua);
+
+		const uaData = (navigator as Navigator & { userAgentData?: { mobile?: boolean } })
+			.userAgentData;
+		if (uaData?.mobile !== undefined) return uaData.mobile;
+
+		return navigator.maxTouchPoints > 1 && /android|iphone|ipad|ipod/i.test(navigator.userAgent);
 	}
 
 	async function processVideoUrl(url: string): Promise<{ type: 'native' | 'hls'; url: string }> {
@@ -93,7 +97,7 @@
 	let unlistenBackButton: UnlistenFn | null = null;
 
 	async function loadVideoDetail() {
-		const params = $page.url.searchParams;
+		const params = page.url.searchParams;
 		const id = params.get('id');
 		const source = params.get('source');
 		const directUrl = params.get('url');
@@ -135,7 +139,6 @@
 			try {
 				const detail = await getVideoDetail(id, source);
 				if (detail?.list?.[0]) {
-					videoDetail = detail;
 					const video = detail.list[0];
 					title = video.vod_name || title;
 					cover = video.vod_pic || cover;
@@ -182,7 +185,6 @@
 		try {
 			const detail = await getVideoDetail(params.id, params.source);
 			if (detail?.list?.[0]) {
-				videoDetail = detail;
 				const video = detail.list[0];
 				title = video.vod_name || params.title;
 				cover = video.vod_pic || '';
@@ -252,11 +254,11 @@
 		playerSrc = processed.url;
 		playerType = processed.type;
 
-		const id = $page.url.searchParams.get('id') || '';
+		const id = page.url.searchParams.get('id') || '';
 		historyStore.add({
 			id,
 			title,
-			source: $page.url.searchParams.get('source') || '',
+			source: page.url.searchParams.get('source') || '',
 			cover,
 			episode: episode.episode,
 			episodeIndex: index
@@ -282,7 +284,6 @@
 		try {
 			const detail = await getVideoDetail(vodId, sourceCode);
 			if (detail?.list?.[0]) {
-				videoDetail = detail;
 				const video = detail.list[0];
 				const parsedEpisodes = parsePlayUrl(video.vod_play_url);
 				episodes = parsedEpisodes;
@@ -315,7 +316,7 @@
 		loading = false;
 	}
 
-	function handleTimeUpdate(currentTime: number, dur: number) {}
+	function handleTimeUpdate() {}
 
 	function handleEnded() {
 		if (autoplayEnabled && currentEpisodeIndex < episodes.length - 1) {
@@ -329,7 +330,6 @@
 
 		const currentSource = availableSources[currentSourceIndex];
 		if (currentSource) {
-			failedSources = new Set(failedSources);
 			failedSources.add(currentSource.source_code);
 		}
 
@@ -349,7 +349,7 @@
 		if (window.history.length > 1) {
 			window.history.back();
 		} else {
-			goto('/');
+			goto(resolve('/'));
 		}
 	}
 
@@ -363,14 +363,30 @@
 
 <div class="fixed inset-0 z-[100] bg-black" bind:this={containerEl}>
 	{#if loading}
-		<div class="absolute inset-0 flex items-center justify-center">
-			<div class="h-12 w-12 animate-spin rounded-full border-b-2 border-white"></div>
+		<div class="absolute inset-0 flex items-center justify-center bg-black">
+			<div
+				class="grid size-14 place-items-center rounded-full border border-white/12 bg-white/8 text-white"
+				role="status"
+				aria-label="正在载入视频"
+			>
+				<CircleNotch size={24} class="animate-spin" aria-hidden="true" />
+			</div>
 		</div>
 	{:else if error}
-		<div class="absolute inset-0 flex flex-col items-center justify-center text-white">
-			<AlertCircle class="mb-4 h-16 w-16 opacity-50" />
-			<p class="text-lg">{error}</p>
-			<Button variant="outline" class="mt-4" onclick={goBack}>返回首页</Button>
+		<div
+			class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black px-6 text-white"
+		>
+			<div class="grid size-14 place-items-center rounded-full bg-white/10">
+				<WarningCircle class="size-6" aria-hidden="true" />
+			</div>
+			<p class="text-headline">{error}</p>
+			<button
+				type="button"
+				class="press mt-2 h-9 rounded-full border border-white/14 bg-white/12 px-5 text-[13px] font-medium text-white hover:bg-white/18"
+				onclick={goBack}
+			>
+				返回
+			</button>
 		</div>
 	{:else if playerSrc}
 		<VideoPlayer
@@ -379,6 +395,7 @@
 			autoplay={autoplayEnabled}
 			poster={cover}
 			{initialPosition}
+			{title}
 			{episodes}
 			{currentEpisodeIndex}
 			{currentSourceIndex}
@@ -394,8 +411,17 @@
 	{:else if showSourceOverlay && overlaySubject}
 		<div class="h-full w-full"></div>
 	{:else}
-		<div class="absolute inset-0 flex flex-col items-center justify-center text-white">
-			<p>暂无视频源</p>
+		<div
+			class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black text-white"
+		>
+			<p class="text-headline">暂无视频源</p>
+			<button
+				type="button"
+				class="press h-9 rounded-full border border-white/14 bg-white/12 px-5 text-[13px] font-medium text-white hover:bg-white/18"
+				onclick={goBack}
+			>
+				返回
+			</button>
 		</div>
 	{/if}
 </div>

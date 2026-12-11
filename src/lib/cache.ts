@@ -27,7 +27,11 @@ export async function fetchImage(url: string, referer?: string): Promise<string>
 	const requestPromise = (async () => {
 		try {
 			evictOldest();
-			if (!isTauri()) return url;
+			if (!isTauri()) {
+				// Browser preview: the dev proxy re-serves the image with the referer
+				// the poster hosts require; the shipped app keeps using the Rust cache.
+				return /^https?:\/\//.test(url) ? `/api/proxy?url=${encodeURIComponent(url)}` : url;
+			}
 			const dataUrl: string = await invoke('fetch_url', { url, referer });
 			imageCache.set(url, dataUrl);
 			return dataUrl;

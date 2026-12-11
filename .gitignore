@@ -59,3 +59,15 @@ cert_base64.txt
 
 # cache
 image_cache
+
+# Lockfiles other than bun
+package-lock.json
+
+# Agent tooling (local only, not part of the app)
+.agents/
+.codex/
+.impeccable/
+skills-lock.json
+.github/agents/
+.github/hooks/
+.github/skills/

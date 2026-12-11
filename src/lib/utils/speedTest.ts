@@ -15,10 +15,11 @@ interface CachedSpeed {
 	timestamp: number;
 }
 
-const SPEED_CACHE_TTL_MS = 30 * 60 * 1000;
 const speedCache = new Map<string, CachedSpeed>();
 
 export async function loadSpeedCacheFromDisk(networkId: string): Promise<void> {
+	if (!isTauri()) return;
+
 	try {
 		const results = await invoke<SpeedTestResult[]>('speed_cache_load', { networkId });
 		const now = Date.now();
@@ -31,10 +32,34 @@ export async function loadSpeedCacheFromDisk(networkId: string): Promise<void> {
 }
 
 export async function saveSpeedCacheToDisk(networkId: string): Promise<void> {
+	if (!isTauri()) return;
+
 	try {
 		await invoke('speed_cache_save', { networkId });
 	} catch (e) {
 		console.error('[SpeedTest] Failed to save speed cache to disk:', e);
+	}
+}
+
+/**
+ * Ask the Rust speed tester to probe one source. Results land in the shared
+ * cache, which is also what `speed_cache_save` persists per network.
+ */
+export async function measureSource(
+	sourceId: string,
+	customUrl?: string
+): Promise<SpeedTestResult | null> {
+	if (!isTauri()) return null;
+	try {
+		const result = await invoke<SpeedTestResult>('test_source_speed', {
+			sourceId,
+			customUrl: customUrl ?? null
+		});
+		speedCache.set(sourceId, { result, timestamp: Date.now() });
+		return result;
+	} catch (error) {
+		console.error('[SpeedTest] Probe failed for', sourceId, error);
+		return null;
 	}
 }
 

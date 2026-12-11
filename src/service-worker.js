@@ -1,5 +1,5 @@
-// 不使用缓存，直接通过网络获取资源
-self.addEventListener('install', (event) => {
+// No caching: always fetch assets from the network.
+self.addEventListener('install', () => {
 	self.skipWaiting();
 });
 

@@ -1,5 +1,5 @@
 import type { SpeedTestResult } from './speedTest';
-import type { SearchResult } from '$lib/api/search';
+import type { SearchResult } from '#lib/api/search';
 
 export interface ScoredSource {
 	result: SearchResult;
@@ -27,7 +27,7 @@ function normalizeName(name: string): string {
 function extractTags(result: SearchResult): string[] {
 	const tags: string[] = [];
 	if (result.type_name) {
-		const typeParts = result.type_name.split(/[，,、\/]/);
+		const typeParts = result.type_name.split(/[，,、/]/);
 		for (const part of typeParts) {
 			const trimmed = part.trim();
 			if (trimmed) tags.push(trimmed);
@@ -82,7 +82,6 @@ function calculateTagMatchBonus(resultTags: string[], searchTags: string[]): num
 	if (searchTags.length === 0) return 0;
 
 	const resultTagSet = new Set(resultTags.map((t) => t.toLowerCase()));
-	const searchTagSet = new Set(searchTags.map((t) => t.toLowerCase()));
 
 	let matches = 0;
 	for (const tag of searchTags) {
@@ -125,15 +124,10 @@ export function groupByNameAndTags(results: SearchResult[]): RawGroup[] {
 	for (const result of results) {
 		const normName = normalizeName(result.vod_name);
 		const tags = extractTags(result);
-		const tagKey = tags
-			.map((t) => t.toLowerCase())
-			.sort()
-			.join('|');
 
 		for (const existing of groupMap.values()) {
 			if (existing.normalizedName === normName) {
 				const existingTagSet = new Set(existing.tags.map((t) => t.toLowerCase()));
-				const newTagSet = new Set(tags.map((t) => t.toLowerCase()));
 				const allTagsMatch = tags.every((t) => existingTagSet.has(t.toLowerCase()));
 				const hasOverlap = tags.some((t) => existingTagSet.has(t.toLowerCase()));
 
@@ -199,7 +193,9 @@ export function sortGroupsByScore(
 			firstSource.type_name.toLowerCase().includes('movie');
 
 		scoredGroups.push({
-			id: firstSource.vod_id,
+			// Source ids are only unique within one API; two sources can hand back the
+			// same numeric id for different titles, so the group key must include both.
+			id: `${firstSource.vod_id}-${firstSource.source_code}`,
 			name: firstSource.vod_name,
 			cover: firstSource.vod_pic,
 			year: firstSource.vod_year,

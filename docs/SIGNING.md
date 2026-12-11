@@ -6,10 +6,10 @@ This guide explains how to generate and configure code signing certificates for 
 
 The GitHub workflow (`.github/workflows/build.yml`) signs Windows executables automatically using **osslsigncode** on the Ubuntu runner. Signing requires two secrets and one optional variable:
 
-| Name | Type | Purpose |
-|------|------|---------|
-| `WIN_CERT_BASE64` | Secret | Base64-encoded `.pfx` certificate file |
-| `WIN_CERT_PASS` | Secret | Password for the `.pfx` |
+| Name               | Type                | Purpose                                     |
+| ------------------ | ------------------- | ------------------------------------------- |
+| `WIN_CERT_BASE64`  | Secret              | Base64-encoded `.pfx` certificate file      |
+| `WIN_CERT_PASS`    | Secret              | Password for the `.pfx`                     |
 | `WIN_SIGN_ENABLED` | Variable (optional) | Set to `true` to auto-sign on every push/PR |
 
 ## Option 1: Self-Signed Certificate (Testing Only)
@@ -66,12 +66,12 @@ A real certificate costs money but makes Windows trust your app — no SmartScre
 
 ### Recommended Certificate Authorities
 
-| Vendor | Approx. Cost | Notes |
-|--------|-------------|-------|
-| **DigiCert** | ~$300/yr | Most widely trusted, best timestamp support |
-| **Sectigo** | ~$250/yr | Good alternative |
-| **Certum** | ~$200/yr | Cheapest proper option |
-| **Let's Encrypt** | Free ❌ | Cannot do code signing — TLS only |
+| Vendor            | Approx. Cost | Notes                                       |
+| ----------------- | ------------ | ------------------------------------------- |
+| **DigiCert**      | ~$300/yr     | Most widely trusted, best timestamp support |
+| **Sectigo**       | ~$250/yr     | Good alternative                            |
+| **Certum**        | ~$200/yr     | Cheapest proper option                      |
+| **Let's Encrypt** | Free ❌      | Cannot do code signing — TLS only           |
 
 ### Requirements
 
@@ -107,15 +107,15 @@ Once you have the base64-encoded PFX and its password:
 2. Navigate to **Settings → Secrets and variables → Actions**
 3. Add a **New repository secret**:
 
-   | Name | Value |
-   |------|-------|
+   | Name              | Value                                            |
+   | ----------------- | ------------------------------------------------ |
    | `WIN_CERT_BASE64` | Paste the full base64 string from `cert.pfx.b64` |
-   | `WIN_CERT_PASS` | The PFX password |
+   | `WIN_CERT_PASS`   | The PFX password                                 |
 
 4. (Optional) Add a **New repository variable**:
 
-   | Name | Value |
-   |------|-------|
+   | Name               | Value  |
+   | ------------------ | ------ |
    | `WIN_SIGN_ENABLED` | `true` |
 
    Setting this variable enables signing on every push and PR. Without it, signing only runs when triggered manually via `workflow_dispatch` with `sign_windows=true`.
@@ -180,13 +180,16 @@ Uploaded as artifact: neotv-windows-x86_64
 ## Troubleshooting
 
 ### "No such file or directory: osslsigncode"
+
 The Ubuntu runner should have it pre-installed via `apt`. If missing, the workflow installs it.
 
 ### Signing fails with PKCS12 error
+
 - Make sure the PFX password is correct
 - Ensure the PFX was exported correctly: `openssl pkcs12 -export -out cert.pfx -inkey key.pem -in cert.pem`
 
 ### "The timestamp server could not be reached"
+
 - The default timestamp server is `http://timestamp.digicert.com`
 - If it's blocked in your network, change the `-t` URL to an alternative:
   - `http://timestamp.sectigo.com`
@@ -194,4 +197,5 @@ The Ubuntu runner should have it pre-installed via `apt`. If missing, the workfl
   - `http://timestamp.comodoca.com`
 
 ### Self-signed cert still shows "Unknown Publisher"
+
 This is expected. Self-signed certificates are not trusted by Windows. Only a certificate from a trusted CA (DigiCert, Sectigo, etc.) will show your publisher name.

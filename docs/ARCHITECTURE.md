@@ -2,55 +2,56 @@
 
 ## Overview
 
-A modern video streaming application built with **Tauri 2.x** (Rust backend) and **Svelte 5** (TypeScript frontend). Supports Windows, macOS, Linux, and Android with **TV remote navigation** via lrud-spatial.
+A modern video streaming application built with **Tauri 2.x** (Rust backend) and **SvelteKit 3 / Svelte 5** (TypeScript frontend). Supports Windows, macOS, Linux, and Android.
 
 ## Tech Stack
 
-| Layer       | Technology                          | Purpose                         |
-|-------------|-------------------------------------|---------------------------------|
-| Framework   | Tauri 2.x                           | Native desktop/mobile app shell |
-| Frontend    | Svelte 5, TypeScript, runes         | Reactive UI                     |
-| Styling     | TailwindCSS + shadcn-svelte         | Utility-first CSS + components  |
-| Navigation  | lrud-spatial (BBC)                  | Spatial TV remote navigation    |
-| Video       | hls.js + RustLoader                 | HLS stream playback             |
-| i18n        | Paraglide (inlang)                  | Internationalization            |
-| State       | Svelte `$state` stores             | Reactive state management       |
-| HTTP        | reqwest (Rust)                      | Proxied HTTP requests           |
-| Logging     | log + tauri-plugin-log              | Stdout + rotating log file      |
-| Cache       | moka (weighted, concurrent) + MessagePack | Image & data caching     |
-| Transcoding | FFmpeg                              | Hardware-accelerated transcoding|
+| Layer       | Technology                                | Purpose                          |
+| ----------- | ----------------------------------------- | -------------------------------- |
+| Framework   | Tauri 2.x                                 | Native desktop/mobile app shell  |
+| Frontend    | SvelteKit 3, Svelte 5, TypeScript         | Reactive UI                      |
+| Styling     | TailwindCSS v4 + owned primitives         | Liquid Glass tokens + components |
+| Overlays    | native `<dialog>` + `closedby`            | Accessible modals                |
+| Video       | hls.js + RustLoader                       | HLS stream playback              |
+| State       | Svelte `$state` stores                    | Reactive state management        |
+| HTTP        | reqwest (Rust)                            | Proxied HTTP requests            |
+| Logging     | log + tauri-plugin-log                    | Stdout + rotating log file       |
+| Cache       | moka (weighted, concurrent) + MessagePack | Image & data caching             |
+| Transcoding | FFmpeg                                    | Hardware-accelerated transcoding |
 
 ## Project Structure
 
 ```
 NeoTV/
 ├── src/                              # Frontend (SvelteKit)
-│   ├── lib/
+│   ├── lib/                          # imported as `#lib/*` (package.json subpath imports)
 │   │   ├── api/                     # API clients
 │   │   │   ├── constants.ts         # API endpoints & filter config
 │   │   │   ├── douban.ts            # Douban API integration
 │   │   │   └── search.ts            # Aggregated video search
-│   │   ├── components/
-│   │   │   ├── business/            # Domain-specific components
-│   │   │   │   ├── ApiSelector.svelte
-│   │   │   │   ├── EmptyState.svelte
-│   │   │   │   ├── PageHeader.svelte
-│   │   │   │   ├── PageTabBar.svelte
-│   │   │   │   ├── ThemeSelector.svelte
-│   │   │   │   └── ToggleButtonGroup.svelte
-│   │   │   ├── CachedImage.svelte        # Lazy image with cache
-│   │   │   ├── DoubanCard.svelte         # Card for Douban subjects
-│   │   │   ├── FocusRing.svelte          # TV navigation focus ring
-│   │   │   ├── HorizontalSection.svelte  # Horizontal scroll section
-│   │   │   ├── Modal.svelte              # Generic modal dialog
-│   │   │   ├── PlayerControls.svelte     # Video player HUD
-│   │   │   ├── PlayerSettingsPopup.svelte # Playback settings sidebar
-│   │   │   ├── SearchBar.svelte          # Search input
-│   │   │   ├── TrafficLights.svelte      # Window controls (Win/Linux)
-│   │   │   ├── VideoCard.svelte          # Search result card
-│   │   │   ├── VideoPlayer.svelte        # HLS.js + RustLoader player
-│   │   │   └── VideoSourceOverlay.svelte # Source selection overlay
-│   │   │   └── ui/                      # shadcn-svelte components
+│   │   ├── components/               # App-specific components
+│   │   │   ├── CachedImage.svelte
+│   │   │   ├── Modal.svelte
+│   │   │   ├── PlayerControls.svelte
+│   │   │   ├── PlayerSettingsPopup.svelte
+│   │   │   ├── TrafficLights.svelte
+│   │   │   ├── VideoPlayer.svelte
+│   │   │   ├── VideoSourceOverlay.svelte
+│   │   │   └── ui/sonner/sonner.svelte
+│   │   ├── ui/                       # Owned design-system primitives
+│   │   │   ├── Button.svelte
+│   │   │   ├── Chip.svelte
+│   │   │   ├── EmptyState.svelte
+│   │   │   ├── Menu.svelte
+│   │   │   ├── PosterCard.svelte
+│   │   │   ├── SearchField.svelte
+│   │   │   ├── SegmentedControl.svelte
+│   │   │   ├── SettingsGroup.svelte
+│   │   │   ├── SettingsRow.svelte
+│   │   │   ├── Shelf.svelte
+│   │   │   ├── Spinner.svelte
+│   │   │   ├── Switch.svelte
+│   │   │   └── menu-types.ts
 │   │   ├── stores/                      # Reactive stores
 │   │   │   ├── settings.svelte.ts
 │   │   │   ├── history.svelte.ts
@@ -70,11 +71,12 @@ NeoTV/
 │   │   ├── browse/+page.svelte          # Browse (Douban genres)
 │   │   ├── search/+page.svelte          # Search across sources
 │   │   ├── player/+page.svelte          # Video player
-│   │   ├── history/+page.svelte         # Watch history
-│   │   ├── favourites/+page.svelte      # Saved favorites
+│   │   ├── library/+page.svelte         # Favourites + watch history
+│   │   ├── history/+page.svelte         # Redirect into /library
+│   │   ├── favourites/+page.svelte      # Redirect into /library
 │   │   └── settings/+page.svelte        # App settings
-│   ├── hooks.ts                         # Paraglide reroute
-│   ├── hooks.server.ts                  # Paraglide server handle
+│   ├── hooks.ts                         # Route reroute hook
+│   ├── hooks.server.ts                  # Server handle hook
 │   └── service-worker.js                # Basic service worker
 ├── src-tauri/                           # Rust backend
 │   ├── src/
@@ -106,44 +108,52 @@ The frontend is a SvelteKit static app. It handles:
 
 - **UI rendering**: Components, layouts, theming via TailwindCSS
 - **State management**: Svelte 5 `$state` stores for settings, history, favorites
-- **TV Navigation**: lrud-spatial for arrow key navigation with visual focus ring
+- **Keyboard navigation**: native focus order plus player keyboard shortcuts
 - **Video player**: HLS.js integration with a custom `RustLoader` class that proxies segment requests through Rust
 - **API calls**: All HTTP requests go through Tauri `invoke()` → Rust backend → remote server (avoids CORS)
 
+#### Frontend conventions
+
+- Configuration lives in `vite.config.ts` (`sveltekit({ adapter, compilerOptions })`); there is no `svelte.config.js` (SvelteKit 3).
+- `src/lib` is imported as `#lib/*` through the `imports` map in `package.json`; the matching `paths` in `tsconfig.json` keeps TypeScript in sync.
+- Overlays use the native `<dialog>` element with `closedby="any"` and `showModal()`; Esc, the platform back gesture, and light dismiss work without custom code.
+- Theme overrides are stored in `localStorage`, pre-applied by an inline script in `app.html`, and mirrored to `<meta name="color-scheme">` so both `light-dark()` colours and native UI (scrollbars, form controls) follow the choice.
+
+#### Toolchain pins
+
+- `typescript` stays on 6.x: SvelteKit 3 requires TypeScript 7.1+ when a 7.x compiler is installed, and 7.0.x is rejected.
+- `acorn` is pinned to 8.18.0 via `overrides`; acorn 8.19 breaks `@sveltejs/acorn-typescript` while parsing some `.svelte` files in `node_modules`.
+
 #### Key Components
 
-| Component | Purpose |
-|-----------|---------|
-| `VideoPlayer.svelte` | Main player: HLS.js, RustLoader, keyboard controls, error recovery |
-| `VideoSourceOverlay.svelte` | Source selection panel — searches all APIs, ranks by relevance |
-| `DoubanCard.svelte` | Reusable card for movie/TV show thumbnails |
-| `HorizontalSection.svelte` | Horizontal scrolling section for home page |
-| `CachedImage.svelte` | Lazy-loaded image with Rust disk caching |
-| `FocusRing.svelte` | Visual indicator for TV navigation focus |
-| `TrafficLights.svelte` | macOS-style window controls for Windows/Linux |
+| Component                   | Purpose                                                            |
+| --------------------------- | ------------------------------------------------------------------ |
+| `VideoPlayer.svelte`        | Main player: HLS.js, RustLoader, keyboard controls, error recovery |
+| `VideoSourceOverlay.svelte` | Source selection panel — searches all APIs, ranks by relevance     |
+| `ui/PosterCard.svelte`      | Poster tile with rating, meta and a right-click menu               |
+| `ui/Shelf.svelte`           | Snap-scrolling poster rail with hover chevrons                     |
+| `CachedImage.svelte`        | Lazy-loaded image with Rust disk caching                           |
+| `Modal.svelte`              | Confirm dialog built on the native `<dialog>` element              |
+| `TrafficLights.svelte`      | macOS-style window controls for Windows/Linux                      |
 
-#### TV Navigation
+#### Keyboard navigation
 
-TV navigation is powered by [lrud-spatial](https://github.com/bbc/lrud-spatial) from BBC:
-
-- **Focusable elements**: Buttons, links, inputs, and elements with `tabindex >= 0`
-- **Spatial sorting**: Automatically finds closest element in movement direction
-- **Containers**: Recognizes `nav`, `section`, `.lrud-container` as navigation scopes
-- **Visual feedback**: White border ring follows focused element
-
-TV Nav Mode can be toggled in **Settings → 外观 → TV 导航模式** (enabled by default).
+Every interactive element follows the browser's native focus order (`Tab`/`Shift+Tab`),
+so no custom spatial-navigation layer is required. The player adds media shortcuts
+(Space/K, ←/→ ±5s, Shift+←/→ ±30s, J/L ±10s, ArrowUp/Down volume, M, F) and overlays
+use `<dialog>` so Esc and the platform back gesture dismiss them.
 
 #### Routes
 
-| Route | Purpose |
-|-------|---------|
-| `/` | Home — Douban recommendations (hot/new movies/TV) |
-| `/browse` | Browse by genre (Douban categories) |
-| `/search` | Search across all API sources or filter Douban |
-| `/player?id=...` | Full-screen video player |
-| `/history` | Watch history (persisted via Rust) |
-| `/favourites` | Saved favorites (persisted via Rust) |
-| `/settings` | App settings, API selection, speed test |
+| Route            | Purpose                                           |
+| ---------------- | ------------------------------------------------- |
+| `/`              | Home — Douban recommendations (hot/new movies/TV) |
+| `/browse`        | Browse by genre (Douban categories)               |
+| `/search`        | Search across all API sources or filter Douban    |
+| `/player?id=...` | Full-screen video player                          |
+| `/history`       | Watch history (persisted via Rust)                |
+| `/favourites`    | Saved favorites (persisted via Rust)              |
+| `/settings`      | App settings, API selection, speed test           |
 
 ### 2. Rust Backend (Tauri)
 
@@ -160,20 +170,20 @@ The Rust backend provides everything the frontend can't do from the browser:
 
 #### Key Modules
 
-| Module | Responsibility |
-|--------|---------------|
-| `commands.rs` | Tauri commands exposed via `invoke()`; each one delegates to a module below |
-| `api.rs` | Generic HTTP proxy: method/header validation, per-call timeout on the shared client |
-| `m3u8.rs` | Playlist detection, variant selection via `m3u8-rs`, ad filtering, URI absolutisation |
-| `preloader.rs` | Byte-bounded moka cache filled by a bounded pool of segment workers |
-| `cache.rs` | Weighted moka memory tier with MessagePack files on disk and per-entry TTLs |
-| `config.rs` | API source catalogue as a `phf::Map` (perfect hashing, no lazy init); see [API_SOURCES.md](API_SOURCES.md) |
-| `storage.rs` | `parking_lot::RwLock`-guarded history/favourites with atomic JSON writes |
-| `speedtest.rs` | Source latency and throughput probes, results cached per source |
-| `network.rs` | Active network identifier (Wi-Fi SSID via `iw`/`nmcli` on Linux) |
-| `http.rs` | One pooled `reqwest::Client` plus `url`-based base/resolve helpers |
-| `error.rs` | `AppError` (thiserror) internally, `HttpError` at the IPC boundary |
-| `gst_check.rs` | Linux GStreamer libav codec detection (Linux-only) |
+| Module         | Responsibility                                                                                             |
+| -------------- | ---------------------------------------------------------------------------------------------------------- |
+| `commands.rs`  | Tauri commands exposed via `invoke()`; each one delegates to a module below                                |
+| `api.rs`       | Generic HTTP proxy: method/header validation, per-call timeout on the shared client                        |
+| `m3u8.rs`      | Playlist detection, variant selection via `m3u8-rs`, ad filtering, URI absolutisation                      |
+| `preloader.rs` | Byte-bounded moka cache filled by a bounded pool of segment workers                                        |
+| `cache.rs`     | Weighted moka memory tier with MessagePack files on disk and per-entry TTLs                                |
+| `config.rs`    | API source catalogue as a `phf::Map` (perfect hashing, no lazy init); see [API_SOURCES.md](API_SOURCES.md) |
+| `storage.rs`   | `parking_lot::RwLock`-guarded history/favourites with atomic JSON writes                                   |
+| `speedtest.rs` | Source latency and throughput probes, results cached per source                                            |
+| `network.rs`   | Active network identifier (Wi-Fi SSID via `iw`/`nmcli` on Linux)                                           |
+| `http.rs`      | One pooled `reqwest::Client` plus `url`-based base/resolve helpers                                         |
+| `error.rs`     | `AppError` (thiserror) internally, `HttpError` at the IPC boundary                                         |
+| `gst_check.rs` | Linux GStreamer libav codec detection (Linux-only)                                                         |
 
 ### 3. Video Playback Architecture
 
@@ -236,30 +246,33 @@ Cache (moka, weight = segment size)
 ### 5. Caching Strategy
 
 #### Image Cache
+
 - Weighted in-memory cache (moka) backed by MessagePack files named after the URL's SHA-256
 - Images are base64-encoded and returned as data URLs
 - TTL: 1 hour for cached responses
 
 #### API Response Cache
+
 - HTTP responses cached in both tiers for 10 minutes (per-entry TTL)
 - Used by `make_http_request` for search queries and Douban API calls
 - Only caches non-video/audio content under 5MB
 
 #### Speed Cache
+
 - In-memory cache (moka, 30-minute TTL) with disk persistence per WiFi network
 - Used to speed up source ranking without re-testing
 - 30-minute TTL
 
 ### 6. State Management (Stores)
 
-| Store | Purpose | Persistence |
-|-------|---------|-------------|
-| `settings.svelte.ts` | User preferences, API selection, filters | localStorage |
-| `history.svelte.ts` | Watch history | Rust JSON file |
-| `favourites.svelte.ts` | Saved favorites | Rust JSON file |
-| `search.svelte.ts` | Search query history | localStorage |
-| `theme.svelte.ts` | Dark/light/system theme | localStorage |
-| `modal.svelte.ts` | Modal dialog state | In-memory only |
+| Store                  | Purpose                                  | Persistence    |
+| ---------------------- | ---------------------------------------- | -------------- |
+| `settings.svelte.ts`   | User preferences, API selection, filters | localStorage   |
+| `history.svelte.ts`    | Watch history                            | Rust JSON file |
+| `favourites.svelte.ts` | Saved favorites                          | Rust JSON file |
+| `search.svelte.ts`     | Search query history                     | localStorage   |
+| `theme.svelte.ts`      | Dark/light/system theme                  | localStorage   |
+| `modal.svelte.ts`      | Modal dialog state                       | In-memory only |
 
 See [STORES.md](STORES.md) for detailed store documentation.
 
@@ -281,62 +294,59 @@ SearchBar.svelte → handleSearch()
 Render grid of VideoCard or DoubanCard components
 ```
 
-#### TV Navigation Flow
-
-```
-User presses Arrow Key
-        │
-        ▼
-+layout.svelte: handleKeydown()
-        │
-        ├── Check settingsStore.tvNavModeEnabled
-        │
-        ▼
-getNextFocus(currentFocus, 'ArrowRight')
-        │
-        ▼
-lrud-spatial: Find all focusable candidates
-        │
-        ▼
-Sort by spatial distance in direction
-        │
-        ▼
-Return closest candidate → .focus()
-        │
-        ▼
-FocusRing component tracks focus changes
-```
-
 ## CI/CD
 
 The GitHub workflow (`.github/workflows/build.yml`) builds both Linux and Windows binaries on Ubuntu runners:
 
-| Job | Target | Signing |
-|-----|--------|---------|
-| `build-linux` | `x86_64-unknown-linux-gnu` | N/A |
+| Job             | Target                                        | Signing                                |
+| --------------- | --------------------------------------------- | -------------------------------------- |
+| `build-linux`   | `x86_64-unknown-linux-gnu`                    | N/A                                    |
 | `build-windows` | `x86_64-pc-windows-gnu` (MinGW cross-compile) | osslsigncode if certificate configured |
 
 See [SIGNING.md](SIGNING.md) for Windows code signing setup.
 
 ## Build Targets
 
-| Platform | Command | Output |
-|----------|---------|--------|
-| Linux | `./scripts/build-linux.sh` | `dist-linux/neotv` |
-| Windows | `./scripts/build-windows.sh` | `dist-windows/neotv.exe` |
-| Android | `./scripts/build-android.sh` | APK |
+| Platform | Command                      | Output                   |
+| -------- | ---------------------------- | ------------------------ |
+| Linux    | `./scripts/build-linux.sh`   | `dist-linux/neotv`       |
+| Windows  | `./scripts/build-windows.sh` | `dist-windows/neotv.exe` |
+| Android  | `./scripts/build-android.sh` | APK                      |
 
 ## Key Files Reference
 
-| File | Purpose |
-|------|---------|
-| `src/lib/components/VideoPlayer.svelte` | Video player with HLS.js and RustLoader |
-| `src/lib/components/FocusRing.svelte` | Visual focus indicator for TV nav |
-| `src/lib/components/TrafficLights.svelte` | Window controls for Windows/Linux |
-| `src/routes/+layout.svelte` | App shell with navigation handling |
-| `src/routes/player/+page.svelte` | Player page, URL processing |
-| `src-tauri/src/commands.rs` | All Tauri commands |
-| `src-tauri/src/m3u8.rs` | M3U8 parsing and ad filtering |
-| `src-tauri/src/preloader.rs` | HLS segment prefetcher |
-| `src-tauri/src/cache.rs` | Memory (moka) and disk (MessagePack) cache |
-| `src/lib/stores/settings.svelte.ts` | Settings including TV nav mode |
+| File                                      | Purpose                                    |
+| ----------------------------------------- | ------------------------------------------ |
+| `src/lib/components/VideoPlayer.svelte`   | Video player with HLS.js and RustLoader    |
+| `src/lib/components/TrafficLights.svelte` | Window controls for Windows/Linux          |
+| `src/routes/+layout.svelte`               | App shell with navigation handling         |
+| `src/routes/player/+page.svelte`          | Player page, URL processing                |
+| `src-tauri/src/commands.rs`               | All Tauri commands                         |
+| `src-tauri/src/m3u8.rs`                   | M3U8 parsing and ad filtering              |
+| `src-tauri/src/preloader.rs`              | HLS segment prefetcher                     |
+| `src-tauri/src/cache.rs`                  | Memory (moka) and disk (MessagePack) cache |
+| `src/lib/stores/settings.svelte.ts`       | User preferences and grid density          |
+
+## Rust commands in use
+
+All registered commands are wired from the UI: transport (`fetch_url`,
+`fetch_media_url`, `fetch_hls_m3u8`, `fetch_hls_segment`), preloading
+(`preloader_*`), window control (`window_*`), storage
+(`favourites_*`, `history_*`, `pins_load`, `pins_save`), cache (`cache_stats`,
+`cache_clear`), and speed
+ranking (`get_network_id`, `speed_cache_load`, `test_source_speed`,
+`speed_cache_save`, `speed_cache_clear_all`), and platform appearance
+(`system_accent_color`, best effort: macOS `AppleHighlightColor`, Windows
+`AccentColorMenu`, GNOME `accent-color`; `None` on Android/iOS so the app keeps
+its amber accent).
+
+Linux GPU: `webkit2gtk-nvidia-quirk` disables the DMABUF renderer on NVIDIA/X11
+(and NVIDIA explicit sync on Wayland), which puts WebKitGTK on shared-memory
+buffers. Pass `--disable-dmabuf-renderer` or `--disable-nv-explicit-sync` to
+force either workaround when diagnosing frame stalls, and `--keep-dmabuf` skips
+the workaround entirely so the NVIDIA GPU keeps the zero-copy DMABUF path (note:
+disabling the DMABUF renderer is not software rendering — WebKitGTK still
+composites on the GPU, it only copies frames through shared memory). The UI's
+lean paint profile is what keeps the compositing cost down in that mode. The source sheet probes every
+enabled API three at a time as results arrive, re-ranks the list on each
+result, and persists the measurements per network.

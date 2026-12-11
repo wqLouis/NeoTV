@@ -1,6 +1,6 @@
 <!doctype html>
 
-<html lang="%lang%">
+<html lang="zh-CN">
 	<head>
 		<meta charset="utf-8" />
 
@@ -10,6 +10,75 @@
 		/>
 
 		<meta name="text-scale" content="scale" />
+		<meta name="color-scheme" content="light dark" />
+		<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+		<meta name="theme-color" content="#252525" media="(prefers-color-scheme: dark)" />
+
+		<script>
+			// Apply the stored theme override before first paint to avoid a flash
+			// of the wrong colour scheme. Mirrors src/lib/stores/theme.svelte.ts.
+			(function () {
+				try {
+					var stored = localStorage.getItem('theme');
+					var dark =
+						stored === 'dark' ||
+						(stored !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+					document.documentElement.classList.toggle('dark', dark);
+					var meta = document.querySelector('meta[name="color-scheme"]');
+					if (meta) {
+						meta.content = stored === 'light' || stored === 'dark' ? stored : 'light dark';
+					}
+				} catch (error) {
+					/* private mode / storage disabled — follow the system preference */
+				}
+			})();
+		</script>
+
+		<script>
+			// Pick the compositing profile before first paint.
+			//
+			// WebKitGTK on Linux often falls back to shared-memory buffers (NVIDIA
+			// DMABUF workaround), where backdrop-filter and masked blurs cost whole
+			// frames. Those get the lean profile: solid materials, no page
+			// transitions. Users can force either profile in 设置 → 外观.
+			(function () {
+				try {
+					var ua = navigator.userAgent;
+					var webkitgtk =
+						/AppleWebKit/.test(ua) && !/Chrome|Chromium|Edg/.test(ua) && /Linux/.test(ua);
+					var settings = {};
+					try {
+						settings = JSON.parse(localStorage.getItem('appSettings') || '{}');
+					} catch (error) {
+						settings = {};
+					}
+					var choice = settings.reduceEffects || 'auto';
+					var lean =
+						choice === 'on' ||
+						(choice === 'auto' && webkitgtk) ||
+						localStorage.getItem('neotv:effects') === 'low';
+					if (lean) document.documentElement.dataset.perf = 'low';
+				} catch (error) {
+					/* no storage: keep the full profile */
+				}
+			})();
+		</script>
+
+		<script>
+			// Native context menus are not part of this UI. Cards open their own
+			// menu (and call preventDefault), text fields keep the system one.
+			document.addEventListener('contextmenu', function (event) {
+				var target = event.target;
+				if (event.defaultPrevented) return;
+				if (target && target.closest) {
+					if (target.closest('input, textarea, [contenteditable="true"], [data-native-menu]')) {
+						return;
+					}
+				}
+				event.preventDefault();
+			});
+		</script>
+
 		%sveltekit.head%
 	</head>
 

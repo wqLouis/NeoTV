@@ -53,7 +53,12 @@ async function fetchFromApi(
 	};
 
 	try {
-		const { invoke } = await import('@tauri-apps/api/core');
+		const { invoke, isTauri } = await import('@tauri-apps/api/core');
+		if (!isTauri()) {
+			// Browser preview: the SvelteKit proxy stands in for the Rust HTTP client.
+			const response = await fetch(`/api/proxy?url=${encodeURIComponent(url)}`);
+			return { status: response.status, body: await response.text() };
+		}
 		const result = await invoke<{ status: number; body: string }>('make_http_request', {
 			options: { url, method: 'GET', headers, timeout_secs: timeout / 1000 }
 		});
@@ -61,6 +66,20 @@ async function fetchFromApi(
 	} catch {
 		return { status: 500, body: 'Tauri invoke failed' };
 	}
+}
+
+function toSearchResult(
+	item: Record<string, unknown>,
+	apiName: string,
+	apiKey: string
+): SearchResult {
+	// Remote sources use the AppleCMS shape; trust it at the boundary and add
+	// the local source metadata.
+	return {
+		...(item as unknown as SearchResult),
+		source_name: apiName,
+		source_code: apiKey
+	};
 }
 
 async function searchSingleSource(
@@ -89,36 +108,39 @@ async function searchSingleSource(
 		const data = JSON.parse(result.body);
 		if (!data?.list?.length) return [];
 
-		const pageCount = data.pagecount || 1;
-		const maxPages = Math.min(pageCount - 1, API_CONFIG.search.maxPages - 1);
+		const firstPageSize = data.list.length;
+		const reportedPages = Number(data.pagecount) || 1;
+		const lastPage = Math.min(reportedPages, API_CONFIG.search.maxPages);
 
-		let results: SearchResult[] = data.list.map((item: Record<string, unknown>) => ({
-			...item,
-			source_name: apiName,
-			source_code: apiKey
-		}));
+		let results: SearchResult[] = data.list.map((item: Record<string, unknown>) =>
+			toSearchResult(item, apiName, apiKey)
+		);
 
-		for (let page = 2; page <= maxPages + 1; page++) {
+		for (let page = 2; page <= lastPage; page++) {
 			const pageUrl =
 				apiBaseUrl +
 				API_CONFIG.search.pagePath
 					.replace('{query}', encodeURIComponent(query))
 					.replace('{page}', String(page));
+
 			const pageResult = await fetchFromApi(pageUrl);
-			if (pageResult.status >= 200 && pageResult.status < 300) {
-				try {
-					const pageData = JSON.parse(pageResult.body);
-					if (pageData?.list?.length) {
-						results = results.concat(
-							pageData.list.map((item: Record<string, unknown>) => ({
-								...item,
-								source_name: apiName,
-								source_code: apiKey
-							}))
-						);
-					}
-				} catch {}
+			if (pageResult.status < 200 || pageResult.status >= 300) break;
+
+			let pageData: { list?: Record<string, unknown>[]; pagecount?: number };
+			try {
+				pageData = JSON.parse(pageResult.body);
+			} catch (error) {
+				console.warn(`[Search] Failed to parse results from ${apiKey}:`, error);
+				break;
 			}
+
+			const pageItems = pageData?.list ?? [];
+			if (pageItems.length === 0) break;
+
+			results = results.concat(pageItems.map((item) => toSearchResult(item, apiName, apiKey)));
+
+			// A partial final page means there is nothing left to fetch.
+			if (pageItems.length < firstPageSize) break;
 		}
 
 		return results;

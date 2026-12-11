@@ -1,7 +1,7 @@
-import { browser } from '$app/environment';
-import type { ApiSite } from '$lib/api/constants';
+import { browser } from '$app/env';
+import type { ApiSite } from '#lib/api/constants';
 
-export type GridDensity = 'compact' | 'standard' | 'loose';
+export type EffectsProfile = 'auto' | 'on' | 'off';
 
 export interface Settings {
 	selectedApis: string[];
@@ -10,32 +10,42 @@ export interface Settings {
 	adFilteringEnabled: boolean;
 	autoplayEnabled: boolean;
 	autoplayNextEpisode: boolean;
-	gridDensity: GridDensity;
 	commentaryFilterEnabled: boolean;
 	preloaderCacheSizeMB: number;
 	preloaderWorkerCount: number;
-	tvNavModeEnabled: boolean;
+	followSystemAccent: boolean;
+	reduceEffects: EffectsProfile;
+	useSystemDecorations: boolean;
 }
 
 const DEFAULT_SETTINGS: Settings = {
-	selectedApis: ['tyyszy', 'xiaomaomi', 'dyttzy', 'bfzy', 'ruyi'],
+	selectedApis: ['dyttzy', 'bfzy', 'ruyi', 'wujin', 'ffzy'],
 	customApis: [],
 	yellowFilterEnabled: true,
 	adFilteringEnabled: true,
 	autoplayEnabled: true,
 	autoplayNextEpisode: true,
-	gridDensity: 'standard',
 	commentaryFilterEnabled: true,
 	preloaderCacheSizeMB: 512,
 	preloaderWorkerCount: 6,
-	tvNavModeEnabled: true
+	followSystemAccent: false,
+	reduceEffects: 'auto',
+	useSystemDecorations: false
 };
 
-export const GRID_DENSITY_CLASSES: Record<GridDensity, string> = {
-	compact: 'grid-cols-8 gap-8',
-	standard: 'grid-cols-6 gap-8',
-	loose: 'grid-cols-5 gap-8'
-};
+export const WEBKITGTK_LINUX =
+	typeof navigator !== 'undefined' &&
+	/AppleWebKit/.test(navigator.userAgent) &&
+	!/Chrome|Chromium|Edg/.test(navigator.userAgent) &&
+	/Linux/.test(navigator.userAgent);
+
+/** Keep `<html data-perf>` in sync with the stored choice. */
+export function applyEffectsProfile(value: EffectsProfile) {
+	if (typeof document === 'undefined') return;
+	const lean = value === 'on' || (value === 'auto' && WEBKITGTK_LINUX);
+	if (lean) document.documentElement.dataset.perf = 'low';
+	else delete document.documentElement.dataset.perf;
+}
 
 function createSettingsStore() {
 	let settings = $state<Settings>(loadSettings());
@@ -58,6 +68,28 @@ function createSettingsStore() {
 	}
 
 	return {
+		get reduceEffects() {
+			return settings.reduceEffects;
+		},
+		setReduceEffects(value: EffectsProfile) {
+			settings.reduceEffects = value;
+			save();
+			applyEffectsProfile(value);
+		},
+		get followSystemAccent() {
+			return settings.followSystemAccent;
+		},
+		get useSystemDecorations() {
+			return settings.useSystemDecorations;
+		},
+		setUseSystemDecorations(enabled: boolean) {
+			settings.useSystemDecorations = enabled;
+			save();
+		},
+		setFollowSystemAccent(enabled: boolean) {
+			settings.followSystemAccent = enabled;
+			save();
+		},
 		get selectedApis() {
 			return settings.selectedApis;
 		},
@@ -76,9 +108,6 @@ function createSettingsStore() {
 		get autoplayNextEpisode() {
 			return settings.autoplayNextEpisode;
 		},
-		get gridDensity() {
-			return settings.gridDensity;
-		},
 		get commentaryFilterEnabled() {
 			return settings.commentaryFilterEnabled;
 		},
@@ -87,9 +116,6 @@ function createSettingsStore() {
 		},
 		get preloaderWorkerCount() {
 			return settings.preloaderWorkerCount;
-		},
-		get tvNavModeEnabled() {
-			return settings.tvNavModeEnabled;
 		},
 		setSelectedApis(apis: string[]) {
 			settings.selectedApis = apis;
@@ -132,20 +158,12 @@ function createSettingsStore() {
 			settings.autoplayNextEpisode = enabled;
 			save();
 		},
-		setGridDensity(density: GridDensity) {
-			settings.gridDensity = density;
-			save();
-		},
 		setPreloaderCacheSizeMB(size: number) {
 			settings.preloaderCacheSizeMB = size;
 			save();
 		},
 		setPreloaderWorkerCount(count: number) {
 			settings.preloaderWorkerCount = count;
-			save();
-		},
-		setTvNavModeEnabled(enabled: boolean) {
-			settings.tvNavModeEnabled = enabled;
 			save();
 		},
 		exportConfig(): string {
@@ -157,11 +175,12 @@ function createSettingsStore() {
 					adFilteringEnabled: settings.adFilteringEnabled,
 					autoplayEnabled: settings.autoplayEnabled,
 					autoplayNextEpisode: settings.autoplayNextEpisode,
-					gridDensity: settings.gridDensity,
 					commentaryFilterEnabled: settings.commentaryFilterEnabled,
 					preloaderCacheSizeMB: settings.preloaderCacheSizeMB,
 					preloaderWorkerCount: settings.preloaderWorkerCount,
-					tvNavModeEnabled: settings.tvNavModeEnabled
+					followSystemAccent: settings.followSystemAccent,
+					reduceEffects: settings.reduceEffects,
+					useSystemDecorations: settings.useSystemDecorations
 				},
 				null,
 				2

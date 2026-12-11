@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { invoke, isTauri } from '@tauri-apps/api/core';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
-	import { X, Minus, Maximize2, Minimize2 } from '@lucide/svelte';
 
 	let isMaximized = $state(false);
+	let hovered = $state<'close' | 'minimize' | 'zoom' | null>(null);
 
 	async function checkMaximized() {
 		if (!isTauri()) return;
@@ -18,14 +18,18 @@
 		if (!isTauri()) return;
 		try {
 			await invoke('window_minimize');
-		} catch {}
+		} catch (error) {
+			console.error('[Window] Failed to minimize:', error);
+		}
 	}
 
 	async function handleMaximize() {
 		if (!isTauri()) return;
 		try {
 			await invoke('window_maximize');
-		} catch {}
+		} catch (error) {
+			console.error('[Window] Failed to toggle maximize:', error);
+		}
 		isMaximized = !isMaximized;
 	}
 
@@ -33,48 +37,72 @@
 		if (!isTauri()) return;
 		try {
 			await invoke('window_close');
-		} catch {}
+		} catch (error) {
+			console.error('[Window] Failed to close:', error);
+		}
 	}
 
-	if (isTauri()) getCurrentWindow().onResized(() => {
-		checkMaximized();
-	});
+	if (isTauri())
+		getCurrentWindow().onResized(() => {
+			checkMaximized();
+		});
 
 	$effect(() => {
-		checkMaximized();
+		if (isTauri()) checkMaximized();
 	});
 </script>
 
-<div
-	class="flex items-center justify-center gap-2 rounded-lg mx-auto py-1.5 px-3 select-none"
-	role="toolbar"
-	aria-label="窗口控制"
->
+<div class="flex items-center gap-2" role="group" aria-label="窗口控制">
 	<button
-		class="traffic-btn flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#ff5f57] transition-all hover:bg-[#ff5f57]/80 active:scale-90"
+		type="button"
+		aria-label="关闭窗口"
 		onclick={handleClose}
-		aria-label="关闭"
+		onpointerenter={() => (hovered = 'close')}
+		onpointerleave={() => (hovered = null)}
+		class="group grid size-[12px] place-items-center rounded-full bg-[#ff5f57] transition-[filter] hover:brightness-110"
 	>
-		<X class="size-3 text-[#b5301d]" />
+		{#if hovered === 'close'}
+			<svg viewBox="0 0 12 12" class="size-[7px] text-[#4c0000]" aria-hidden="true">
+				<path
+					d="M3.2 3.2l5.6 5.6M8.8 3.2l-5.6 5.6"
+					stroke="currentColor"
+					stroke-width="1.5"
+					stroke-linecap="round"
+				/>
+			</svg>
+		{/if}
 	</button>
-
 	<button
-		class="traffic-btn flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#febc2e] transition-all hover:bg-[#febc2e]/80 active:scale-90"
+		type="button"
+		aria-label="最小化窗口"
 		onclick={handleMinimize}
-		aria-label="最小化"
+		onpointerenter={() => (hovered = 'minimize')}
+		onpointerleave={() => (hovered = null)}
+		class="grid size-[12px] place-items-center rounded-full bg-[#febc2e] transition-[filter] hover:brightness-110"
 	>
-		<Minus class="size-3 text-[#9f5c04]" />
+		{#if hovered === 'minimize'}
+			<svg viewBox="0 0 12 12" class="size-[7px] text-[#5a3a00]" aria-hidden="true">
+				<path d="M2.6 6h6.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+			</svg>
+		{/if}
 	</button>
-
 	<button
-		class="traffic-btn flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#28c840] transition-all hover:bg-[#28c840]/80 active:scale-90"
+		type="button"
+		aria-label={isMaximized ? '还原窗口' : '最大化窗口'}
 		onclick={handleMaximize}
-		aria-label={isMaximized ? '还原' : '最大化'}
+		onpointerenter={() => (hovered = 'zoom')}
+		onpointerleave={() => (hovered = null)}
+		class="grid size-[12px] place-items-center rounded-full bg-[#28c840] transition-[filter] hover:brightness-110"
 	>
-		{#if isMaximized}
-			<Minimize2 class="size-3 text-[#187216]" />
-		{:else}
-			<Maximize2 class="size-3 text-[#187216]" />
+		{#if hovered === 'zoom'}
+			<svg viewBox="0 0 12 12" class="size-[7px] text-[#0a4300]" aria-hidden="true">
+				<path
+					d="M3 9V6.2M3 9h2.8M9 3V5.8M9 3H6.2"
+					stroke="currentColor"
+					stroke-width="1.4"
+					stroke-linecap="round"
+				/>
+			</svg>
 		{/if}
 	</button>
 </div>

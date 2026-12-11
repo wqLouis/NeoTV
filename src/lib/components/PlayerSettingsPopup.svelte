@@ -1,5 +1,8 @@
 <script lang="ts">
-	import { fly } from 'svelte/transition';
+	import { enableLightDismissFallback, hideDialog, showDialog } from '#lib/utils/dialog';
+	import { tick } from 'svelte';
+	import { X } from 'phosphor-svelte';
+	import { Check } from 'phosphor-svelte';
 
 	interface Episode {
 		episode: string;
@@ -14,6 +17,7 @@
 
 	interface Props {
 		show: boolean;
+		section?: 'top' | 'episodes';
 		playbackRate: number;
 		availableSources: Source[];
 		currentSourceIndex?: number;
@@ -28,6 +32,7 @@
 
 	let {
 		show,
+		section = 'top',
 		playbackRate,
 		availableSources,
 		currentSourceIndex = 0,
@@ -39,86 +44,136 @@
 		onSourceChange,
 		onEpisodeSelect
 	}: Props = $props();
+
+	let dialogEl = $state<HTMLDialogElement | null>(null);
+	let bodyEl = $state<HTMLDivElement | null>(null);
+	let episodesEl = $state<HTMLElement | null>(null);
+
+	$effect(() => {
+		const dialog = dialogEl;
+		if (!dialog) return;
+		const cleanup = enableLightDismissFallback(dialog);
+		return cleanup;
+	});
+
+	$effect(() => {
+		const dialog = dialogEl;
+		if (!dialog) return;
+		if (show) showDialog(dialog);
+		else hideDialog(dialog);
+	});
+
+	/* The 选集 pill opens the same sheet, already scrolled to the grid. */
+	$effect(() => {
+		if (!show) return;
+		const target = section === 'episodes' ? episodesEl : null;
+		void tick().then(() => {
+			if (!bodyEl) return;
+			bodyEl.scrollTop = target ? Math.max(0, target.offsetTop - 8) : 0;
+		});
+	});
 </script>
 
-{#if show}
-	<button
-		class="fixed inset-0 z-[60] cursor-default bg-black/50"
-		onclick={onClose}
-		aria-label="Close settings"
-	></button>
+<dialog
+	bind:this={dialogEl}
+	data-sheet="trailing"
+	closedby="any"
+	aria-labelledby="player-settings-title"
+	onclose={onClose}
+	class="m-0 ml-auto h-dvh max-h-none w-[min(22rem,100%)] max-w-none overflow-hidden p-0"
+>
 	<div
-		class="fixed top-0 right-0 z-[60] h-full w-72 overflow-hidden bg-black/95 backdrop-blur-sm"
-		role="dialog"
-		tabindex="-1"
-		onclick={(e) => {
-			if (e.target === e.currentTarget) onClose();
-		}}
-		onkeydown={(e) => e.key === 'Escape' && onClose()}
-		transition:fly={{ x: 288, duration: 300 }}
+		class="flex h-full flex-col border-l border-sep/70 bg-[var(--menu-bg)] text-label backdrop-blur-3xl"
 	>
-		<div class="flex h-full flex-col p-4">
-			<div class="mb-4 flex items-center justify-between">
-				<span class="text-sm font-medium text-white">播放设置</span>
-				<button class="text-white/60 hover:text-white" onclick={onClose}>✕</button>
-			</div>
+		<header class="flex items-center justify-between px-4 pt-4 pb-2">
+			<h2 id="player-settings-title" class="text-[13px] font-semibold text-label">
+				线路与播放设置
+			</h2>
+			<button
+				type="button"
+				class="press grid size-7 place-items-center rounded-full text-label-2 transition-colors hover:bg-fill hover:text-label"
+				onclick={onClose}
+				aria-label="关闭播放设置"
+			>
+				<X class="size-3.5" aria-hidden="true" />
+			</button>
+		</header>
 
-			<div class="mb-4 flex-1 overflow-y-auto">
-				<div class="mb-4">
-					<span class="mb-2 block text-xs text-white/60">倍速</span>
-					<div class="flex flex-wrap gap-2">
-						{#each speedOptions as speed}
+		<div
+			bind:this={bodyEl}
+			class="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 pb-8"
+		>
+			<section>
+				<h3 class="mb-2 text-[11px] font-semibold text-label-3">播放速度</h3>
+				<div class="grid grid-cols-3 gap-1.5">
+					{#each speedOptions as speed (speed)}
+						<button
+							type="button"
+							aria-pressed={playbackRate === speed}
+							class="press h-8 rounded-[8px] text-[12px] font-medium transition-colors
+								{playbackRate === speed
+								? 'bg-accent text-accent-label'
+								: 'bg-fill text-label-2 hover:bg-fill-2 hover:text-label'}"
+							onclick={() => onPlaybackRateChange(speed)}
+						>
+							{speed === 1 ? '正常' : `${speed}×`}
+						</button>
+					{/each}
+				</div>
+			</section>
+
+			{#if availableSources.length > 0}
+				<section>
+					<h3 class="mb-2 text-[11px] font-semibold text-label-3">线路</h3>
+					<ul class="space-y-1">
+						{#each availableSources as source, index (source.source_code)}
+							<li>
+								<button
+									type="button"
+									aria-pressed={index === currentSourceIndex}
+									onclick={() => onSourceChange?.(source)}
+									class="flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[12.5px] transition-colors
+										{index === currentSourceIndex
+										? 'bg-accent/16 font-medium text-label'
+										: 'text-label-2 hover:bg-fill hover:text-label'}"
+								>
+									<span class="min-w-0 flex-1 truncate">{source.source_name}</span>
+									{#if index === currentSourceIndex}
+										<Check size={12} weight="bold" class="text-accent-text" aria-hidden="true" />
+									{/if}
+								</button>
+							</li>
+						{/each}
+					</ul>
+				</section>
+			{/if}
+
+			{#if episodes.length > 0}
+				<section bind:this={episodesEl}>
+					<h3
+						class="mb-2 flex items-baseline justify-between text-[11px] font-semibold text-label-3"
+					>
+						<span>选集</span>
+						<span class="tnum font-normal text-label-3">{episodes.length} 集</span>
+					</h3>
+					<div class="grid grid-cols-4 gap-1.5">
+						{#each episodes as episode, index (episode.url)}
 							<button
-								class="rounded-md px-3 py-1.5 text-sm transition-colors
-									{playbackRate === speed
-									? 'bg-primary text-primary-foreground'
-									: 'bg-white/10 text-white hover:bg-white/20'}"
-								onclick={() => onPlaybackRateChange(speed)}
+								type="button"
+								aria-pressed={index === currentEpisodeIndex}
+								aria-label={`播放 ${episode.episode}`}
+								class="press h-8 truncate rounded-[8px] px-1 text-[11.5px] transition-colors
+									{index === currentEpisodeIndex
+									? 'bg-accent text-accent-label'
+									: 'bg-fill text-label-2 hover:bg-fill-2 hover:text-label'}"
+								onclick={() => onEpisodeSelect(episode, index)}
 							>
-								{speed}x
+								{episode.episode}
 							</button>
 						{/each}
 					</div>
-				</div>
-
-				{#if availableSources && availableSources.length > 0}
-					<div class="mb-4">
-						<span class="mb-2 block text-xs text-white/60">源选择</span>
-						<div class="flex flex-wrap gap-2">
-							{#each availableSources as source, i (source.source_code)}
-								<button
-									class="rounded-md px-3 py-1.5 text-sm transition-colors
-										{i === currentSourceIndex
-										? 'bg-primary text-primary-foreground'
-										: 'bg-white/10 text-white hover:bg-white/20'}"
-									onclick={() => onSourceChange?.(source)}
-								>
-									{source.source_name}
-								</button>
-							{/each}
-						</div>
-					</div>
-				{/if}
-
-				{#if episodes.length > 0}
-					<div class="overflow-y-auto">
-						<span class="mb-2 block text-xs text-white/60">选集 ({episodes.length})</span>
-						<div class="grid grid-cols-4 gap-2">
-							{#each episodes as episode, i (episode.url)}
-								<button
-									class="min-w-0 rounded-md px-2 py-2 text-center text-xs transition-colors
-										{i === currentEpisodeIndex
-										? 'bg-primary text-primary-foreground'
-										: 'bg-white/10 text-white hover:bg-white/20'}"
-									onclick={() => onEpisodeSelect(episode, i)}
-								>
-									<span class="block truncate">{episode.episode}</span>
-								</button>
-							{/each}
-						</div>
-					</div>
-				{/if}
-			</div>
+				</section>
+			{/if}
 		</div>
 	</div>
-{/if}
+</dialog>

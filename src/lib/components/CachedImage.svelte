@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { fetchImage } from '$lib/cache';
+	import { fetchImage } from '#lib/cache';
 	import { onMount } from 'svelte';
 
 	interface Props {
@@ -10,25 +10,28 @@
 		referer?: string;
 		aspectRatio?: string;
 		lazy?: boolean;
+		priority?: boolean;
 	}
+
+	const FALLBACK_IMAGE =
+		"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 450'%3E%3Crect width='300' height='450' fill='%23e5e5e5'/%3E%3Ctext x='150' y='232' text-anchor='middle' font-family='sans-serif' font-size='20' fill='%23737373'%3E%E6%97%A0%E5%B0%81%E9%9D%A2%3C/text%3E%3C/svg%3E";
 
 	let {
 		src,
 		alt,
 		class: className = '',
-		fallback = 'https://via.placeholder.com/300x450?text=无封面',
+		fallback = FALLBACK_IMAGE,
 		referer,
-		aspectRatio = '2/3',
-		lazy = true
+		aspectRatio = '',
+		lazy = true,
+		priority = false
 	}: Props = $props();
 
 	let loaded = $state(false);
 	let error = $state(false);
 	let cachedSrc = $state('');
-	let currentSrc = $state('');
 	let shouldLoad = $state(false);
-	let imgElement: HTMLImageElement | null = $state(null);
-	let containerElement: HTMLDivElement | null = $state(null);
+	let containerElement = $state<HTMLDivElement | null>(null);
 
 	onMount(() => {
 		if (!lazy) {
@@ -36,35 +39,37 @@
 			return;
 		}
 
-		if (!containerElement) return;
+		if (shouldLoad) return;
+
+		const element = containerElement;
+		if (!element) return;
+
+		if (!('IntersectionObserver' in window)) {
+			shouldLoad = true;
+			return;
+		}
 
 		const observer = new IntersectionObserver(
 			(entries) => {
-				if (entries[0].isIntersecting) {
+				if (entries[0]?.isIntersecting) {
 					shouldLoad = true;
 					observer.disconnect();
 				}
 			},
-			{ rootMargin: '200px' }
+			{ rootMargin: '400px' }
 		);
 
-		observer.observe(containerElement);
+		observer.observe(element);
 
 		return () => observer.disconnect();
 	});
 
 	$effect(() => {
-		if (!shouldLoad || !src) {
-			loaded = false;
-			cachedSrc = '';
-			currentSrc = '';
-			return;
-		}
-
 		loaded = false;
 		error = false;
 		cachedSrc = '';
-		currentSrc = src;
+
+		if (!shouldLoad || !src) return;
 
 		if (src.startsWith('data:') || src.startsWith('blob:') || src.startsWith('/')) {
 			cachedSrc = src;
@@ -72,33 +77,51 @@
 			return;
 		}
 
+		let cancelled = false;
+
 		fetchImage(src, referer)
 			.then((result) => {
-				if (currentSrc === src) {
-					cachedSrc = result;
-					loaded = true;
-				}
+				if (cancelled) return;
+				cachedSrc = result;
+				loaded = true;
 			})
 			.catch(() => {
-				if (currentSrc === src) {
-					error = true;
-					loaded = true;
-				}
+				if (cancelled) return;
+				error = true;
+				loaded = true;
 			});
+
+		return () => {
+			cancelled = true;
+		};
 	});
+
+	function handleImageError() {
+		error = true;
+		cachedSrc = '';
+	}
 </script>
 
-<div bind:this={containerElement} class="relative {className}" style="aspect-ratio: {aspectRatio};">
+<div
+	bind:this={containerElement}
+	class="relative overflow-hidden bg-fill {className}"
+	style={aspectRatio ? `aspect-ratio: ${aspectRatio};` : undefined}
+>
 	{#if !loaded}
-		<div class="absolute inset-0 animate-pulse bg-muted"></div>
-	{:else if error || !cachedSrc}
-		<img src={fallback} {alt} class="absolute inset-0 h-full w-full object-cover" />
+		<div
+			class="absolute inset-0 animate-pulse bg-fill motion-reduce:animate-none"
+			aria-hidden="true"
+		></div>
 	{:else}
 		<img
-			bind:this={imgElement}
-			src={cachedSrc}
+			src={error || !cachedSrc ? fallback : cachedSrc}
 			{alt}
-			class="absolute inset-0 h-full w-full object-cover"
+			loading={lazy ? 'lazy' : 'eager'}
+			fetchpriority={priority ? 'high' : 'auto'}
+			decoding="async"
+			draggable="false"
+			class="image-in absolute inset-0 h-full w-full object-cover"
+			onerror={handleImageError}
 		/>
 	{/if}
 </div>

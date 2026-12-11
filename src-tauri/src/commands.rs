@@ -16,7 +16,9 @@ use crate::m3u8::{self, MediaInfo};
 use crate::network;
 use crate::preloader::PRELOADER;
 use crate::speedtest;
-use crate::storage::{self, FavouriteItem, HistoryItem, SpeedCacheStorage};
+use crate::storage::{
+    self, FavouriteItem, HistoryItem, PinnedFilter, PinsStorage, SpeedCacheStorage,
+};
 
 /// API responses are cheap to reproduce, so they are cached briefly.
 const API_CACHE_TTL_SECS: u64 = 600;
@@ -226,8 +228,122 @@ pub fn speed_cache_clear_all(storage: State<'_, SpeedCacheStorage>) {
 }
 
 #[tauri::command]
+pub fn pins_load(storage: State<'_, PinsStorage>) -> Vec<PinnedFilter> {
+    storage.load()
+}
+
+#[tauri::command]
+pub fn pins_save(items: Vec<PinnedFilter>, storage: State<'_, PinsStorage>) {
+    storage.save(items);
+}
+
+#[tauri::command]
 pub async fn get_network_id() -> String {
     network::id().await
+}
+
+// ---------------------------------------------------------------------------
+// Platform appearance
+// ---------------------------------------------------------------------------
+
+/// Accent colour the operating system uses for selection, as `#rrggbb`.
+///
+/// Best effort: `None` when the platform exposes no such setting (mobile) or
+/// the query fails, in which case the app keeps its own amber accent.
+#[tauri::command]
+pub fn system_accent_color() -> Option<String> {
+    platform_accent()
+}
+
+fn to_hex(r: u8, g: u8, b: u8) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+#[cfg(target_os = "macos")]
+fn platform_accent() -> Option<String> {
+    let output = std::process::Command::new("defaults")
+        .args(["read", "-g", "AppleHighlightColor"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut parts = text.split_whitespace();
+    let r: f32 = parts.next()?.parse().ok()?;
+    let g: f32 = parts.next()?.parse().ok()?;
+    let b: f32 = parts.next()?.parse().ok()?;
+    Some(to_hex(
+        (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn platform_accent() -> Option<String> {
+    let output = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "accent-color"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let name = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .trim_matches('\'')
+        .to_lowercase();
+    let rgb = match name.as_str() {
+        "blue" => (0x35, 0x84, 0xe4),
+        "teal" => (0x21, 0x90, 0xa4),
+        "green" => (0x3a, 0x94, 0x4a),
+        "yellow" => (0xc4, 0xa0, 0x00),
+        "orange" => (0xe6, 0x61, 0x00),
+        "red" => (0xe0, 0x1b, 0x24),
+        "pink" => (0xd5, 0x61, 0x99),
+        "purple" => (0x91, 0x41, 0xac),
+        "slate" => (0x6f, 0x83, 0x96),
+        _ => return None,
+    };
+    Some(to_hex(rgb.0, rgb.1, rgb.2))
+}
+
+#[cfg(target_os = "windows")]
+fn platform_accent() -> Option<String> {
+    use std::process::Command;
+
+    let output = Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent",
+            "/v",
+            "AccentColorMenu",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let raw = text.split("REG_DWORD").nth(1)?.trim().to_owned();
+    let value = u32::from_str_radix(raw.trim_start_matches("0x"), 16).ok()?;
+    // Stored as ABGR.
+    let (a, b, g, r) = (
+        (value >> 24) & 0xff,
+        (value >> 16) & 0xff,
+        (value >> 8) & 0xff,
+        value & 0xff,
+    );
+    if a == 0 {
+        return None;
+    }
+    Some(to_hex(r as u8, g as u8, b as u8))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+fn platform_accent() -> Option<String> {
+    // Android and iOS expose no accent colour the app can read.
+    None
 }
 
 // ---------------------------------------------------------------------------

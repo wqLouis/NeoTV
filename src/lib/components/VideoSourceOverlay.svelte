@@ -1,76 +1,30 @@
 <script lang="ts">
 	import { goto, beforeNavigate } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { invoke, isTauri } from '@tauri-apps/api/core';
-	import { search, type SearchResult } from '$lib/api/search';
-	import type { DoubanSubject } from '$lib/api/douban';
-	import { settingsStore } from '$lib/stores/settings.svelte';
-	import { favouritesStore } from '$lib/stores/favourites.svelte';
+	import { search } from '#lib/api/search';
+	import { fetchSubjectAbstract, type DoubanAbstract, type DoubanSubject } from '#lib/api/douban';
+	import { settingsStore } from '#lib/stores/settings.svelte';
+	import { favouritesStore } from '#lib/stores/favourites.svelte';
 	import {
-		getSpeedCache,
+		getAllSpeedCache,
 		loadSpeedCacheFromDisk,
+		measureSource,
 		saveSpeedCacheToDisk,
 		type SpeedTestResult
-	} from '$lib/utils/speedTest';
-	import type { SearchGroup, ScoredSource } from '$lib/utils/ranking';
-	import { groupByNameAndTags, sortGroupsByScore } from '$lib/utils/ranking';
-	import { Badge } from '$lib/components/ui/badge';
-	import { Button } from '$lib/components/ui/button';
-	import { Skeleton } from '$lib/components/ui/skeleton';
-	import CachedImage from '$lib/components/CachedImage.svelte';
-	import { Play, X, Film, Info, Users, Heart } from '@lucide/svelte';
-	import { fly, fade, scale } from 'svelte/transition';
-	import { cubicOut } from 'svelte/easing';
+	} from '#lib/utils/speedTest';
+	import { SvelteMap } from 'svelte/reactivity';
+	import type { RawGroup, SearchGroup } from '#lib/utils/ranking';
+	import { groupByNameAndTags, sortGroupsByScore } from '#lib/utils/ranking';
+	import CachedImage from '#lib/components/CachedImage.svelte';
+	import { Play } from 'phosphor-svelte';
+	import { X } from 'phosphor-svelte';
+	import { Heart } from 'phosphor-svelte';
+	import { FilmSlate } from 'phosphor-svelte';
+	import { WarningCircle } from 'phosphor-svelte';
 	import { toast } from 'svelte-sonner';
-
-	let currentNetworkId = $state('default');
-
-	async function getNetworkId(): Promise<string> {
-		try {
-			if (!isTauri()) return 'default';
-			const networkId = await invoke<string>('get_network_id');
-			return networkId;
-		} catch {
-			return 'default';
-		}
-	}
-
-	async function loadCache() {
-		currentNetworkId = await getNetworkId();
-		await loadSpeedCacheFromDisk(currentNetworkId);
-	}
-
-	async function saveCache() {
-		await saveSpeedCacheToDisk(currentNetworkId);
-	}
-
-	function scaleFly(node: Element, { delay = 0, duration = 300, y = 100, startScale = 0.5 }) {
-		return {
-			delay,
-			duration,
-			easing: cubicOut,
-			css: (t: number) => {
-				const scaleVal = startScale + (1 - startScale) * t;
-				const yOffset = y * (1 - t);
-				return `
-					transform: scale(${scaleVal}) translateY(${yOffset}px);
-					opacity: ${t};
-				`;
-			}
-		};
-	}
-
-	interface Props {
-		item: DoubanSubject | null;
-		open: boolean;
-		originRect?: DOMRect | null;
-		onOpenChange: (open: boolean) => void;
-		onPlay?: (params: {
-			id: string;
-			source: string;
-			title: string;
-			sources: AvailableSource[];
-		}) => void;
-	}
+	import { enableLightDismissFallback, hideDialog, showDialog } from '#lib/utils/dialog';
+	import { scrollEdge } from '#lib/actions/scroll-edge';
 
 	interface AvailableSource {
 		source_code: string;
@@ -80,41 +34,222 @@
 		vod_pic?: string;
 	}
 
-	let { item, open = $bindable(false), originRect = null, onOpenChange, onPlay }: Props = $props();
+	interface Props {
+		item: DoubanSubject | null;
+		open?: boolean;
+		onOpenChange?: (open: boolean) => void;
+		onPlay?: (params: {
+			id: string;
+			source: string;
+			title: string;
+			sources: AvailableSource[];
+		}) => void;
+	}
 
+	let { item, open = $bindable(false), onOpenChange, onPlay }: Props = $props();
+
+	let currentNetworkId = $state('default');
+	let dialogEl = $state<HTMLDialogElement | null>(null);
 	let loading = $state(false);
-	let testingSources = $state(false);
+	let failed = $state(false);
+	let measuring = $state(false);
+	let responded = $state(0);
+	let requested = $state(0);
 	let groupedResults = $state<SearchGroup[]>([]);
-	let speedCache = $state<Map<string, SpeedTestResult>>(new Map());
+	const speedCache = new SvelteMap<string, SpeedTestResult>();
 	let selectedDescription = $state('');
+	/* Douban's abstract endpoint fills the metadata the list APIs omit. */
+	let abstract = $state<DoubanAbstract | null>(null);
+	let descriptionOpen = $state(false);
+	let sheetEl = $state<HTMLDivElement | null>(null);
+
+	/* Kept so measured speeds can re-rank the list without searching again. */
+	let rawGroups: RawGroup[] = [];
+	let lastQuery = '';
+	let lastIsMovie = false;
+	let lastTags: string[] = [];
+	let lastSheetHeight = 0;
+	let sourceFade = $state({ start: false, end: false });
+
+	async function getNetworkId(): Promise<string> {
+		try {
+			if (!isTauri()) return 'default';
+			return await invoke<string>('get_network_id');
+		} catch {
+			return 'default';
+		}
+	}
+
+	async function loadCache() {
+		currentNetworkId = await getNetworkId();
+		await loadSpeedCacheFromDisk(currentNetworkId);
+		speedCache.clear();
+		for (const result of getAllSpeedCache()) speedCache.set(result.source_id, result);
+	}
+
+	/**
+	 * Probe every source that has no cached speed yet, three at a time, and
+	 * re-rank as each result lands so the list fills in live.
+	 */
+	async function measureSources(results: { source_code: string }[]) {
+		if (!isTauri()) return;
+		const codes = [...new Set(results.map((result) => result.source_code))];
+		const queue = codes.filter((code) => !speedCache.has(code));
+		if (queue.length === 0) return;
+		measuring = true;
+
+		const customUrlFor = (code: string) =>
+			code.startsWith('custom_')
+				? (settingsStore.customApis[Number(code.slice('custom_'.length))]?.api ?? null)
+				: null;
+
+		const worker = async () => {
+			for (let code = queue.shift(); code; code = queue.shift()) {
+				const customUrl = customUrlFor(code);
+				const result = await measureSource(customUrl ? 'custom' : code, customUrl ?? undefined);
+				if (!result) continue;
+				speedCache.set(code, result);
+				if (rawGroups.length > 0) {
+					groupedResults = sortGroupsByScore(
+						rawGroups,
+						speedCache,
+						lastQuery,
+						lastIsMovie,
+						lastTags
+					);
+				}
+			}
+		};
+
+		await Promise.all(Array.from({ length: Math.min(3, queue.length) }, worker));
+		measuring = false;
+		await saveCache();
+	}
+
+	async function saveCache() {
+		await saveSpeedCacheToDisk(currentNetworkId);
+	}
+
+	const meta = $derived.by(() => {
+		const types = (abstract?.types?.length ? abstract.types : (item?.types ?? [])).filter(
+			(type) => !['热门', '最新', '豆瓣高分', '经典'].includes(type)
+		);
+		return [
+			abstract?.year,
+			...types.slice(0, 2),
+			...(abstract?.regions?.length
+				? abstract.regions.slice(0, 1)
+				: (item?.regions ?? []).slice(0, 1)),
+			abstract?.duration
+		]
+			.filter((part): part is string => Boolean(part))
+			.join(' · ');
+	});
+	const directors = $derived(
+		abstract?.directors?.length ? abstract.directors : (item?.director ?? [])
+	);
+	const cast = $derived(abstract?.actors?.length ? abstract.actors : (item?.actors ?? []));
+	const score = $derived(abstract?.rate || item?.rate || item?.score || '');
+
+	async function loadAbstract(id: string) {
+		abstract = null;
+		const detail = await fetchSubjectAbstract(id);
+		if (item?.id === id) abstract = detail;
+	}
 
 	let isFavorited = $derived(
 		item ? favouritesStore.items.some((f) => f.id === item.id && f.source === 'douban') : false
 	);
 
 	$effect(() => {
+		const dialog = dialogEl;
+		if (!dialog) return;
+		const cleanup = enableLightDismissFallback(dialog);
+		return cleanup;
+	});
+
+	$effect(() => {
+		const dialog = dialogEl;
+		if (!dialog) return;
+		if (open) showDialog(dialog);
+		else hideDialog(dialog);
+	});
+
+	$effect(() => {
 		if (open && item) {
 			loadCache();
 			searchSources(item.title);
+			void loadAbstract(item.id);
 		} else if (!open) {
 			saveCache();
-			groupedResults = [];
-			loading = false;
-			testingSources = false;
+			rawGroups = [];
+			/* Clear after the sheet has faded out, so nothing snaps mid-exit. */
+			const timer = setTimeout(() => {
+				if (open) return;
+				groupedResults = [];
+				abstract = null;
+				loading = false;
+				lastSheetHeight = 0;
+			}, 240);
+			return () => clearTimeout(timer);
 		}
 	});
 
+	$effect(() => {
+		const el = sheetEl;
+		if (!el) return;
+		/* Dependencies: any content change re-measures after the DOM flush. */
+		void loading;
+		void groupedResults.length;
+		void selectedDescription;
+		const next = el.offsetHeight;
+		const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+		if (lastSheetHeight > 0 && Math.abs(next - lastSheetHeight) > 1 && !reduced) {
+			el.animate([{ height: `${lastSheetHeight}px` }, { height: `${next}px` }], {
+				duration: 240,
+				easing: 'cubic-bezier(0.32, 0.72, 0, 1)'
+			});
+		}
+		lastSheetHeight = next;
+	});
+
+	// Set while an intentional navigation to the player is in progress.
+	let navigatingToPlayer = false;
+
 	beforeNavigate((navigation) => {
-		if (open) {
+		if (open && !navigatingToPlayer) {
 			navigation.cancel();
 			handleClose();
 		}
 	});
 
+	function normalizeTitle(value: string): string {
+		return value.toLowerCase().replace(/[\s·・:：\-—_~!！?？,，.。'"“”‘’《》()（）[\]【】]/g, '');
+	}
+
+	function cleanDescription(raw: string): string {
+		const text = raw
+			.replace(/<br\s*\/?>/gi, '\n')
+			.replace(/<\/(p|div)>/gi, '\n')
+			.replace(/<[^>]+>/g, '')
+			.replace(/&nbsp;|&#160;/gi, ' ')
+			.replace(/&amp;/gi, '&')
+			.replace(/&(?:[a-z]+|#\d+);/gi, ' ')
+			.replace(/[ \t\u3000]+/g, ' ')
+			.replace(/\n{3,}/g, '\n\n')
+			.trim();
+		/* Placeholder copy some sources return instead of a synopsis. */
+		if (!text || /^(暂无|无简介|no\s*(introduction|summary))/i.test(text)) return '';
+		return text;
+	}
+
 	async function searchSources(query: string) {
 		loading = true;
+		failed = false;
 		groupedResults = [];
 		selectedDescription = '';
+		descriptionOpen = false;
+		requested = settingsStore.selectedApis.length + settingsStore.customApis.length;
 
 		const isMovieSearch =
 			item?.types?.some((t) => t.includes('电影') || t.includes('film')) ?? false;
@@ -129,23 +264,30 @@
 				settingsStore.commentaryFilterEnabled
 			);
 
-			const fullResult = results.find(
-				(r) => r.vod_content?.trim() && r.vod_content.length > 50 && !r.vod_content.includes('简介')
-			);
-			if (fullResult?.vod_content) {
-				selectedDescription = fullResult.vod_content
-					.replace(/<[^>]+>/g, '')
-					.replace(/&[^;]+;/g, ' ')
-					.trim();
-			}
+			/*
+			 * Search is fuzzy — "我不是药神" also returns 我不是食神 / 我不是股神 —
+			 * so only an identically-titled source may describe this film, and even
+			 * then the longest usable paragraph wins over the first one.
+			 */
+			const wanted = normalizeTitle(query);
+			const candidates = results
+				.filter((result) => normalizeTitle(result.vod_name ?? '') === wanted)
+				.map((result) => cleanDescription(result.vod_content ?? ''))
+				.filter((text) => text.length > 60)
+				.sort((a, b) => b.length - a.length);
+			selectedDescription = candidates[0] ?? '';
 
-			const groups = groupByNameAndTags(results);
-			groupedResults = sortGroupsByScore(groups, speedCache, query, isMovieSearch, searchTags);
-		} catch (e) {
-			console.error('Search failed:', e);
+			rawGroups = groupByNameAndTags(results);
+			lastQuery = query;
+			lastIsMovie = isMovieSearch;
+			lastTags = searchTags;
+			groupedResults = sortGroupsByScore(rawGroups, speedCache, query, isMovieSearch, searchTags);
+			void measureSources(results);
+		} catch (error) {
+			console.error('[Sources] Search failed:', error);
+			failed = true;
 		} finally {
 			loading = false;
-			testingSources = false;
 		}
 	}
 
@@ -160,7 +302,8 @@
 		}));
 
 		sessionStorage.setItem('availableSources', JSON.stringify(availableSources));
-		onOpenChange(false);
+		open = false;
+		onOpenChange?.(false);
 
 		if (onPlay) {
 			onPlay({
@@ -169,15 +312,21 @@
 				title: group.name,
 				sources: availableSources
 			});
-		} else {
-			goto(
-				`/player?id=${bestSource.result.vod_id}&source=${bestSource.result.source_code}&title=${encodeURIComponent(group.name)}`
-			);
+			return;
 		}
+
+		navigatingToPlayer = true;
+		const query = [
+			`id=${encodeURIComponent(bestSource.result.vod_id)}`,
+			`source=${encodeURIComponent(bestSource.result.source_code)}`,
+			`title=${encodeURIComponent(group.name)}`
+		].join('&');
+		goto(resolve(`/player?${query}`));
 	}
 
 	function handleClose() {
-		onOpenChange(false);
+		open = false;
+		onOpenChange?.(false);
 	}
 
 	function handleToggleFavorite() {
@@ -196,236 +345,335 @@
 		}
 	}
 
-	function getSourceStatusIcon(scored: ScoredSource): 'fast' | 'slow' | 'pending' {
-		if (scored.speedMs === undefined) return 'pending';
-		return scored.speedMs < 2000 ? 'fast' : 'slow';
+	function signalStrength(ms: number | undefined): number {
+		if (ms === undefined) return 0;
+		if (ms < 800) return 4;
+		if (ms < 2000) return 3;
+		if (ms < 4000) return 2;
+		return 1;
+	}
+
+	function signalTone(level: number, ms: number | undefined): string {
+		if (!ms) return 'bg-label-4';
+		if (level >= 3) return 'bg-good';
+		if (level === 2) return 'bg-warn';
+		return 'bg-bad';
 	}
 
 	function formatSpeed(ms: number | undefined): string {
-		if (ms === undefined) return '-';
-		return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
+		if (ms === undefined) return '待测速';
+		return ms < 1000 ? `${Math.round(ms)} 毫秒` : `${(ms / 1000).toFixed(1)} 秒`;
 	}
 </script>
 
-{#if open}
-	<div class="fixed inset-0 z-50 overflow-hidden">
+<dialog
+	bind:this={dialogEl}
+	data-sheet
+	closedby="any"
+	aria-label={item ? `${item.title} 播放源` : '播放源'}
+	onclose={handleClose}
+	class="m-auto max-h-[min(44rem,calc(100dvh-2rem))] w-[calc(100%-1.5rem)] max-w-[min(56rem,calc(100vw-3rem))] max-lg:m-0 max-lg:h-dvh max-lg:max-h-none max-lg:w-screen max-lg:max-w-none"
+>
+	{#if item}
 		<div
-			class="absolute inset-0 bg-background/80 backdrop-blur-sm"
-			onclick={handleClose}
-			role="button"
-			tabindex="-1"
-			onkeydown={(e) => e.key === 'Escape' && handleClose()}
-			transition:fade={{ duration: 200 }}
-		></div>
-
-		<div
-			class="relative z-10 flex h-screen w-full overflow-hidden bg-card shadow-2xl"
-			in:scaleFly={{ y: 100, duration: 300, startScale: 0.5 }}
-			out:fly={{ y: 50, duration: 200 }}
+			bind:this={sheetEl}
+			class="flex max-h-[min(44rem,calc(100dvh-3rem))] flex-col overflow-hidden rounded-[18px] border border-sep/80 bg-elev text-label shadow-float max-lg:h-full max-lg:max-h-none max-lg:rounded-none max-lg:border-0"
 		>
-			{#if item}
-				<div class="flex h-full w-full">
-					<div class="flex w-1/2 flex-col overflow-hidden border-r">
-						<div class="flex items-center justify-between border-b p-4">
-							<span class="text-sm text-muted-foreground">详情</span>
-							<div class="flex items-center gap-2">
-								<Button
-									variant="ghost"
-									size="icon"
-									onclick={handleToggleFavorite}
-									title={isFavorited ? '取消收藏' : '添加到收藏'}
-								>
-									<Heart class="h-5 w-5 {isFavorited ? 'fill-primary text-primary' : ''}" />
-								</Button>
-								<Button variant="ghost" size="icon" onclick={handleClose}>
-									<X class="h-5 w-5" />
-								</Button>
-							</div>
+			<header
+				class="flex items-center gap-3 border-b border-sep/60 px-5 py-3 max-lg:pt-[max(0.75rem,env(safe-area-inset-top))]"
+			>
+				<div class="min-w-0 flex-1">
+					<h2 class="truncate text-headline text-label">{item.title}</h2>
+					<p class="mt-0.5 text-caption text-label-2">
+						{loading
+							? '正在比对片源…'
+							: `${groupedResults.length} 条线路 · ${responded}/${requested} 个片源已响应`}
+					</p>
+				</div>
+				<button
+					type="button"
+					aria-pressed={isFavorited}
+					aria-label={isFavorited ? '取消收藏' : '添加到收藏'}
+					onclick={handleToggleFavorite}
+					class="tap press grid size-7 place-items-center rounded-full bg-fill text-label-2 transition-colors hover:text-label max-lg:size-9"
+				>
+					<Heart class="size-4 {isFavorited ? 'fill-accent text-accent' : ''}" aria-hidden="true" />
+				</button>
+				<button
+					type="button"
+					aria-label="关闭"
+					onclick={() => dialogEl && hideDialog(dialogEl)}
+					class="tap press grid size-7 place-items-center rounded-full bg-fill text-label-2 transition-colors hover:text-label max-lg:size-9"
+				>
+					<X class="size-4" aria-hidden="true" />
+				</button>
+			</header>
+
+			<div
+				class="scrollbar-hide flex min-h-0 flex-1 flex-col max-md:block max-md:overflow-y-auto max-md:overscroll-contain md:flex-row"
+			>
+				<!-- Detail column -->
+				<div
+					class="min-w-0 shrink-0 border-sep/60 px-5 py-5 max-md:overflow-visible md:w-[19rem] md:overflow-y-auto md:border-r"
+				>
+					<div class="flex gap-4 md:flex-col md:items-start">
+						<div class="w-24 shrink-0 overflow-hidden rounded-tile shadow-card md:w-[9.5rem]">
+							<CachedImage
+								src={item.cover_url || item.cover}
+								alt={item.title}
+								class="aspect-2/3 w-full object-cover"
+								referer="https://movie.douban.com/"
+								lazy={false}
+							/>
 						</div>
-						<div class="flex-1 overflow-y-auto p-6">
-							<div class="flex flex-col items-center gap-4">
-								<CachedImage
-									src={item.cover_url || item.cover}
-									alt={item.title}
-									class="aspect-2/3 w-1/2 rounded-lg object-cover shadow-lg"
-									referer="https://movie.douban.com/"
-								/>
-								<div class="flex w-full flex-col gap-3">
-									<h2 class="text-center text-xl font-bold">{item.title}</h2>
-									<div class="flex flex-wrap items-center justify-center gap-2">
-										{#if item.score || item.rate}
-											<Badge variant="default" class="bg-yellow-500 px-3 py-1 text-lg text-black">
-												{item.score || item.rate}
-											</Badge>
-										{/if}
-										{#if item.types?.length}
-											{#each item.types.slice(0, 3) as type}
-												<Badge variant="secondary">{type}</Badge>
-											{/each}
-										{/if}
-										{#if item.regions?.[0]}
-											<Badge variant="outline">{item.regions[0]}</Badge>
-										{/if}
-									</div>
-								</div>
-							</div>
-
-							<div class="mt-6 flex flex-col gap-2">
-								{#if item.director?.length}
-									<div class="flex items-start gap-2 text-sm">
-										<span class="flex items-center gap-1 text-muted-foreground">
-											<Users class="h-4 w-4" />
-											导演
-										</span>
-										<span class="truncate">{item.director.join(', ')}</span>
-									</div>
-								{/if}
-								{#if item.actors?.length}
-									<div class="flex items-start gap-2 text-sm">
-										<span class="flex items-center gap-1 text-muted-foreground">
-											<Users class="h-4 w-4" />
-											演员
-										</span>
-										<span class="truncate">
-											{item.actors.slice(0, 5).join(', ')}{item.actors.length > 5 ? '...' : ''}
-										</span>
-									</div>
-								{/if}
-							</div>
-
-							{#if selectedDescription}
-								<div class="mt-4 flex items-start gap-2 rounded-lg bg-muted/50 p-3 text-sm">
-									<Info class="mt-0.5 h-4 w-4 flex-shrink-0 text-muted-foreground" />
-									<span class="text-muted-foreground">{selectedDescription}</span>
-								</div>
+						<div class="min-w-0 md:w-full">
+							{#if score}
+								<p class="text-footnote font-semibold text-accent-text">
+									豆瓣 <span class="tnum">{score}</span>
+								</p>
+							{/if}
+							{#if meta}
+								<p class="mt-1 text-subhead text-label-2">{meta}</p>
+							{/if}
+							{#if directors.length > 0}
+								<p class="mt-2 line-clamp-2 text-caption text-label-2">
+									导演 {directors.join(' / ')}
+								</p>
+							{/if}
+							{#if cast.length > 0}
+								<p class="mt-1 line-clamp-2 text-caption text-label-2">
+									主演 {cast.slice(0, 3).join(' / ')}
+								</p>
 							{/if}
 						</div>
 					</div>
 
-					<div class="flex w-1/2 flex-col overflow-hidden p-6">
-						<div class="mb-4 flex items-center justify-between">
-							<h3 class="text-lg font-semibold">播放源</h3>
-							<span class="text-sm text-muted-foreground">
-								{groupedResults.length} 个结果
-							</span>
-						</div>
+					{#if selectedDescription}
+						<section class="mt-4 md:mt-5">
+							<h3 class="mb-1.5 text-caption font-medium text-label-3">简介</h3>
+							<p
+								class="text-caption leading-relaxed whitespace-pre-line text-label-2 {descriptionOpen
+									? ''
+									: 'line-clamp-6'}"
+							>
+								{selectedDescription}
+							</p>
+							{#if !descriptionOpen && selectedDescription.length > 180}
+								<button
+									type="button"
+									onclick={() => (descriptionOpen = true)}
+									class="press mt-1 text-caption font-medium text-accent-text"
+								>
+									展开
+								</button>
+							{/if}
+						</section>
+					{/if}
 
-						<div class="flex-1 overflow-y-auto">
+					{#if abstract?.quote}
+						<section class="mt-4 md:mt-5">
+							<h3 class="mb-1.5 text-caption font-medium text-label-3">豆瓣短评</h3>
+							<blockquote
+								class="rounded-tile bg-fill/60 p-3 text-caption leading-relaxed text-label-2"
+							>
+								{abstract.quote.content}
+								{#if abstract.quote.author}
+									<footer class="mt-1 text-caption-2 text-label-3">
+										— {abstract.quote.author}
+									</footer>
+								{/if}
+							</blockquote>
+						</section>
+					{/if}
+				</div>
+
+				<!-- Source column -->
+				<div class="relative flex min-h-0 flex-1 flex-col max-md:block max-md:flex-none">
+					<div class="flex items-center justify-between px-5 pt-4 pb-2">
+						<h3 class="text-footnote font-semibold text-label-2">线路</h3>
+						<span class="text-caption text-label-3">
+							{measuring ? '正在测速…' : speedCache.size > 0 ? '按线路速度排序' : ''}
+						</span>
+					</div>
+
+					<!-- The scroll fade belongs to this viewport, not the scrolling content,
+					     so it never lands over the 线路 heading or travels with the list. -->
+					<div class="relative min-h-0 flex-1 max-md:min-h-0">
+						<div
+							class="custom-scroll scrollbar-hide h-full min-h-0 overflow-y-auto overscroll-contain px-3 pb-[max(1rem,env(safe-area-inset-bottom))] max-md:h-auto max-md:overflow-visible"
+							use:scrollEdge={{ onchange: (state) => (sourceFade = state) }}
+						>
 							{#if loading}
-								<div class="space-y-3 pr-4">
-									{#each Array(5) as _, i (i)}
-										<div class="flex items-center gap-3 rounded-lg border p-3">
-											<Skeleton class="h-16 w-12 rounded" />
-											<div class="flex-grow space-y-2">
-												<Skeleton class="h-4 w-3/4" />
-												<Skeleton class="h-3 w-1/2" />
+								<ul class="space-y-1.5" aria-busy="true">
+									{#each ['a', 'b', 'c', 'd'] as key (key)}
+										<li class="flex items-center gap-3 rounded-tile p-2.5">
+											<div class="skeleton aspect-2/3 w-10 rounded-[6px]"></div>
+											<div class="flex-1 space-y-2">
+												<div class="skeleton h-3 w-1/2 rounded-full"></div>
+												<div class="skeleton h-3 w-1/3 rounded-full"></div>
 											</div>
-											<Skeleton class="h-8 w-16 rounded" />
-										</div>
+											<div class="skeleton h-8 w-16 rounded-full"></div>
+										</li>
 									{/each}
-								</div>
+								</ul>
 							{:else if groupedResults.length === 0}
-								<div class="flex flex-col items-center justify-center py-12 text-muted-foreground">
-									<Film class="mb-2 h-12 w-12 opacity-50" />
-									<p>未找到播放源</p>
+								<div class="flex flex-col items-center justify-center px-6 py-16 text-center">
+									<div
+										class="mb-3 grid size-12 place-items-center rounded-full bg-fill-2 text-label-2"
+									>
+										{#if failed}
+											<WarningCircle class="size-5" aria-hidden="true" />
+										{:else}
+											<FilmSlate class="size-5" aria-hidden="true" />
+										{/if}
+									</div>
+									<p class="text-subhead font-medium text-label">
+										{failed ? '片源查询失败' : '没有找到线路'}
+									</p>
+									<p class="mt-1 max-w-xs text-caption text-label-2">
+										{failed
+											? '网络请求没有完成。检查连接后重试，片源服务偶尔会超时。'
+											: responded < requested
+												? `只有 ${responded}/${requested} 个片源响应，其余的没有返回数据。可以再试一次。`
+												: '这个条目暂时没有可播放的线路，试试在搜索页手动搜索。'}
+									</p>
+									{#if failed && item}
+										<button
+											type="button"
+											onclick={() => searchSources(item!.title)}
+											class="press mt-4 inline-flex h-8 items-center rounded-[8px] bg-fill px-3 text-[12px] font-medium text-label hover:bg-fill-2"
+										>
+											重试
+										</button>
+									{/if}
 								</div>
 							{:else}
-								<div class="space-y-2 pr-4">
-									{#each groupedResults as group (group.id)}
-										<div
-											class="rounded-lg border bg-card transition-all hover:bg-muted/30"
-											role="button"
-											tabindex="0"
-											onclick={() => handlePlay(group)}
-											onkeydown={(e) => e.key === 'Enter' && handlePlay(group)}
-										>
-											<div class="flex items-center gap-3 p-3">
-												{#if group.cover}
-													<CachedImage
-														src={group.cover}
-														alt={group.name}
-														class="h-16 w-12 rounded object-cover"
-													/>
-												{/if}
-												<div class="min-w-0 flex-grow">
-													<div class="flex items-center gap-2">
-														<p class="truncate font-medium">{group.name}</p>
-														{#if group.year}
-															<span class="text-xs text-muted-foreground">
-																{group.year}
-															</span>
-														{/if}
-													</div>
+								<ul class="space-y-1.5">
+									{#each groupedResults as group, index (group.id)}
+										{@const best = group.sources[0]}
+										{@const level = signalStrength(best.speedMs)}
+										<li>
+											<div
+												class="group relative rounded-tile transition-colors hover:bg-fill/60 {index ===
+												0
+													? 'bg-fill/70'
+													: ''}"
+											>
+												<button
+													type="button"
+													onclick={() => handlePlay(group)}
+													class="flex w-full items-center gap-3 p-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent"
+													aria-label={`用 ${best.result.source_name} 播放 ${group.name}`}
+												>
 													<div
-														class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
+														class="aspect-2/3 w-10 shrink-0 overflow-hidden rounded-[6px] bg-fill-2"
 													>
-														<Badge variant="outline" class="text-xs">
-															{group.sources.length} 个源
-														</Badge>
-														{#if group.typeName}
-															<span class="flex items-center gap-1">
-																<Film class="h-3 w-3" />
-																{group.typeName}
-															</span>
-														{/if}
+														<CachedImage
+															src={group.cover || best.result.vod_pic}
+															alt=""
+															class="size-full object-cover"
+															referer="https://movie.douban.com/"
+														/>
 													</div>
-												</div>
-												<div class="flex items-center gap-2">
-													{#if group.sources[0].speedMs !== undefined}
-														<span class="text-xs text-muted-foreground">
-															{formatSpeed(group.sources[0].speedMs)}
-														</span>
-													{/if}
-													<Button size="sm" variant="default">
-														<Play class="mr-1 h-4 w-4" />
-														播放
-													</Button>
-												</div>
-											</div>
-											{#if group.sources.length > 1}
-												<div class="flex flex-wrap gap-1 border-t bg-muted/20 px-3 py-2">
-													{#each group.sources.slice(1) as scored}
-														{@const status = getSourceStatusIcon(scored)}
-														<span
-															class="rounded bg-muted px-2 py-0.5 text-xs text-muted-foreground"
-														>
-															{scored.result.source_name}
-															{#if scored.speedMs !== undefined}
+
+													<div class="min-w-0 flex-1">
+														<p class="truncate text-subhead font-medium text-label">
+															{group.name}
+														</p>
+														<div class="mt-0.5 flex items-center gap-2 text-[10px] text-label-3">
+															{#if group.year}
+																<span class="tnum">{group.year}</span>
+															{/if}
+															{#if index === 0 && best.speedMs !== undefined}
 																<span
-																	class="ml-1 {status === 'fast'
-																		? 'text-green-500'
-																		: status === 'slow'
-																			? 'text-orange-500'
-																			: ''}"
+																	class="rounded-[3px] bg-accent-soft px-1 text-[10px] font-semibold text-accent-text"
 																>
-																	{formatSpeed(scored.speedMs)}
+																	最快
 																</span>
 															{/if}
+															<span class="truncate">{best.result.source_name}</span>
+															<span aria-hidden="true">·</span>
+															<span class="tnum">{group.sources.length} 条线路</span>
+														</div>
+													</div>
+
+													<div class="flex shrink-0 items-center gap-3">
+														<div class="hidden items-end gap-[2px] sm:flex" aria-hidden="true">
+															{#each [1, 2, 3, 4] as bar (bar)}
+																<span
+																	class="w-[3px] rounded-full {bar <= level
+																		? signalTone(level, best.speedMs)
+																		: 'bg-label-4'} {bar === 1
+																		? 'h-1'
+																		: bar === 2
+																			? 'h-2'
+																			: bar === 3
+																				? 'h-3'
+																				: 'h-4'}"
+																></span>
+															{/each}
+														</div>
+														<span
+															class="tnum hidden w-14 text-right text-caption text-label-2 sm:block"
+														>
+															{formatSpeed(best.speedMs)}
 														</span>
-													{/each}
-												</div>
-											{/if}
-										</div>
+														<span
+															class="press grid size-8 place-items-center rounded-full bg-label text-bg transition-opacity"
+														>
+															<Play class="size-3.5 fill-current" aria-hidden="true" />
+														</span>
+													</div>
+												</button>
+
+												{#if group.sources.length > 1}
+													<div class="flex flex-wrap gap-1 px-3 pb-2.5 pl-[4.4rem]">
+														{#each group.sources.slice(1) as scored (scored.result.source_code)}
+															<button
+																type="button"
+																onclick={() => handlePlay(group)}
+																class="press inline-flex items-center gap-1.5 rounded-full bg-fill px-2.5 py-1 text-caption-2 text-label-2 transition-colors hover:text-label"
+																aria-label={`备用线路 ${scored.result.source_name}`}
+															>
+																<span
+																	class="size-1.5 rounded-full {signalTone(
+																		signalStrength(scored.speedMs),
+																		scored.speedMs
+																	)}"
+																	aria-hidden="true"
+																></span>
+																{scored.result.source_name}
+																{#if scored.speedMs !== undefined}
+																	<span class="tnum text-label-3">
+																		{formatSpeed(scored.speedMs)}
+																	</span>
+																{/if}
+															</button>
+														{/each}
+													</div>
+												{/if}
+											</div>
+										</li>
 									{/each}
-								</div>
+								</ul>
 							{/if}
 						</div>
+
+						<div
+							class="edge-fade edge-fade-t top-0 max-md:hidden"
+							style="--edge-color: var(--bg-elev)"
+							data-visible={!loading && sourceFade.start}
+							aria-hidden="true"
+						></div>
+						<div
+							class="edge-fade edge-fade-b bottom-0 max-md:hidden"
+							style="--edge-color: var(--bg-elev)"
+							data-visible={!loading && sourceFade.end}
+							aria-hidden="true"
+						></div>
 					</div>
 				</div>
-			{/if}
+			</div>
 		</div>
-	</div>
-{/if}
-
-<style>
-	@keyframes overlayIn {
-		from {
-			opacity: 0;
-			transform: scale(0.5) translateY(100%);
-		}
-		to {
-			opacity: 1;
-			transform: scale(1) translateY(0);
-		}
-	}
-</style>
+	{/if}
+</dialog>

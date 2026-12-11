@@ -10,6 +10,16 @@ export interface FavouriteItem {
 	addedAt: number;
 }
 
+interface RawFavouriteItem {
+	id: string;
+	title: string;
+	source: string;
+	cover?: string;
+	episode?: string;
+	episode_index?: number;
+	added_at: number;
+}
+
 function createFavouritesStore() {
 	let favourites = $state<FavouriteItem[]>([]);
 	let initialized = $state(false);
@@ -17,7 +27,7 @@ function createFavouritesStore() {
 	async function loadFavourites() {
 		try {
 			if (!isTauri()) return;
-			const items = await invoke<any[]>('favourites_get_all');
+			const items = await invoke<RawFavouriteItem[]>('favourites_get_all');
 			// Convert snake_case from Rust to camelCase for frontend
 			favourites = items.map((item) => ({
 				id: item.id,

@@ -1,34 +1,44 @@
 <script lang="ts">
-	import { Toaster as Sonner, type ToasterProps as SonnerProps } from 'svelte-sonner';
-	import { mode } from 'mode-watcher';
-	import Loader2Icon from '@lucide/svelte/icons/loader-2';
-	import CircleCheckIcon from '@lucide/svelte/icons/circle-check';
-	import OctagonXIcon from '@lucide/svelte/icons/octagon-x';
-	import InfoIcon from '@lucide/svelte/icons/info';
-	import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
+	import { Toaster } from 'svelte-sonner';
+	import { themeStore } from '#lib/stores/theme.svelte';
+	import { CircleNotch, CheckCircle, XCircle, Info, Warning } from 'phosphor-svelte';
 
-	let { ...restProps }: SonnerProps = $props();
+	const theme = $derived(themeStore.current);
 </script>
 
-<Sonner
-	theme={mode.current}
-	class="toaster group"
-	style="--normal-bg: var(--color-popover); --normal-text: var(--color-popover-foreground); --normal-border: var(--color-border);"
-	{...restProps}
+<Toaster
+	{theme}
+	position="bottom-center"
+	offset={78}
+	gap={10}
+	closeButton={false}
+	richColors={false}
+	toastOptions={{
+		classes: {
+			toast: 'app-toast',
+			title: 'app-toast-title',
+			description: 'app-toast-desc',
+			actionButton: 'app-toast-action',
+			cancelButton: 'app-toast-cancel',
+			icon: 'app-toast-icon'
+		},
+		style:
+			'background: var(--toast-bg); color: var(--label); border: 0.5px solid var(--glass-line); border-radius: 12px; box-shadow: var(--elevation-menu); backdrop-filter: var(--toast-blur); -webkit-backdrop-filter: var(--toast-blur); font-family: var(--font-sans); font-size: 13px; min-width: 13rem; width: fit-content; max-width: 24rem; left: 0; right: 0; margin-inline: auto; padding: 9px 12px;'
+	}}
 >
 	{#snippet loadingIcon()}
-		<Loader2Icon class="size-4 animate-spin" />
+		<CircleNotch size={14} class="animate-spin" />
 	{/snippet}
 	{#snippet successIcon()}
-		<CircleCheckIcon class="size-4" />
+		<CheckCircle size={14} weight="fill" class="text-good" />
 	{/snippet}
 	{#snippet errorIcon()}
-		<OctagonXIcon class="size-4" />
+		<XCircle size={14} weight="fill" class="text-bad" />
 	{/snippet}
 	{#snippet infoIcon()}
-		<InfoIcon class="size-4" />
+		<Info size={14} weight="fill" class="text-accent" />
 	{/snippet}
 	{#snippet warningIcon()}
-		<TriangleAlertIcon class="size-4" />
+		<Warning size={14} weight="fill" class="text-warn" />
 	{/snippet}
-</Sonner>
+</Toaster>

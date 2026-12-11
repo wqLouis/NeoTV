@@ -13,23 +13,12 @@ export const API_SITES: Record<string, ApiSite> = {
 	},
 	ruyi: { api: 'https://cj.rycjapi.com', name: '如意资源' },
 	bfzy: { api: 'https://bfzyapi.com', name: '暴风资源' },
-	tyyszy: { api: 'https://tyyszy.com', name: '天涯资源' },
-	xiaomaomi: { api: 'https://zy.xiaomaomi.cc', name: '小猫咪资源' },
 	ffzy: { api: 'http://ffzy5.tv', name: '非凡影视', detail: 'http://ffzy5.tv' },
-	heimuer: { api: 'https://json.heimuer.xyz', name: '黑木耳', detail: 'https://heimuer.tv' },
 	zy360: { api: 'https://360zy.com', name: '360资源' },
-	wolong: { api: 'https://wolongzyw.com', name: '卧龙资源' },
-	hwba: { api: 'https://cjhwba.com', name: '华为吧资源' },
-	jisu: { api: 'https://jszyapi.com', name: '极速资源', detail: 'https://jszyapi.com' },
-	dbzy: { api: 'https://dbzy.com', name: '豆瓣资源' },
-	mozhua: { api: 'https://mozhuazy.com', name: '魔爪资源' },
 	mdzy: { api: 'https://www.mdzyapi.com', name: '魔都资源' },
 	zuid: { api: 'https://api.zuidapi.com', name: '最大资源' },
-	yinghua: { api: 'https://m3u8.apiyhzy.com', name: '樱花资源' },
-	baidu: { api: 'https://api.apibdzy.com', name: '百度云资源' },
 	wujin: { api: 'https://api.wujinapi.me', name: '无尽资源' },
-	wwzy: { api: 'https://wwzy.tv', name: '旺旺短剧' },
-	ikun: { api: 'https://ikunzyapi.com', name: 'iKun资源' },
+	ikun: { api: 'https://ikunzyapi.com', name: 'iKUN资源' },
 	testSource: { api: 'https://www.example.com', name: '空内容测试源', adult: true }
 };
 
@@ -77,7 +66,10 @@ export const API_CONFIG = {
 	search: {
 		path: '/api.php/provide/vod/?ac=videolist&wd=',
 		pagePath: '/api.php/provide/vod/?ac=videolist&wd={query}&pg={page}',
-		maxPages: 50,
+		// Cap remote pagination: sources can report hundreds of pages, and each
+		// page is a separate HTTP round-trip. Pagination also stops early as soon
+		// as a page is empty or shorter than the first page.
+		maxPages: 3,
 		headers: {
 			'User-Agent':
 				'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',

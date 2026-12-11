@@ -8,18 +8,14 @@ declare global {
 		// interface PageState {}
 		// interface Platform {}
 	}
-}
 
-interface TauriWindow {
-	__TAURI__?: {
-		tauri?: {
-			invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+	interface Window {
+		__TAURI__?: {
+			tauri?: {
+				invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+			};
 		};
-	};
-}
-
-declare global {
-	interface Window extends TauriWindow {}
+	}
 }
 
 export {};

@@ -1,0 +1,240 @@
+# Design
+
+<!-- impeccable:design-schema 1 -->
+
+NeoTV is built as a first-party Apple-platform application: macOS 26 / iPadOS 26
+language (Liquid Glass), system type, translucent chrome, and one warm accent.
+
+## Identity
+
+- **One idea:** a calm, private window onto a large film library. The window is
+  Apple's; the films are the only loud thing on screen.
+- **What it refuses:** the tinted-icon-rail dashboard, blue-accent SaaS shell,
+  marketing hero panels, glass as decoration, and poster grids without a
+  hierarchy.
+- **Accent:** projector amber (`#FF9F0A` dark / `#E8890C` light) reserved for
+  playback, progress, selection, and menu highlight. Never for navigation
+  selection or body chrome.
+
+## Type
+
+System face only: `-apple-system`, `SF Pro Text/Display`, `PingFang SC`,
+`Noto Sans SC`, `Microsoft YaHei`.
+
+| Token    | Size / line | Weight | Use                        |
+| -------- | ----------- | ------ | -------------------------- |
+| title-1  | 28 / 1.18   | 700    | page titles                |
+| title-2  | 22 / 1.20   | 600    | feature titles             |
+| title-3  | 17 / 1.25   | 600    | shelf and section headings |
+| headline | 14 / 1.30   | 600    | panel titles               |
+| body     | 13 / 1.45   | 400    | default text               |
+| subhead  | 12 / 1.38   | 400    | secondary rows             |
+| footnote | 11 / 1.34   | 400    | metadata                   |
+| caption  | 10 / 1.30   | 400    | labels, counts             |
+
+CJK text carries no negative tracking; Latin numerals are tabular (`.tnum`).
+
+## Palette
+
+Dark is the reference (bed, lights off, tablet): window `#171718`, sidebar
+`#1F1F21`, elevated surfaces `#202022` / `#2A2A2C`, hairlines
+`rgba(255,255,255,.09)`, label ramp `#F5F5F7` → 60% → 32% → 14%.
+
+Light (desk, daytime): window `#F6F6F6`, sidebar `#ECECEE`, elevated `#FFFFFF`,
+label `#1D1D1F` with the same hierarchy. State colours are the platform's:
+green `#32D74B`, amber `#FF9F0A`, red `#FF453A` (dark) and their darker light
+equivalents.
+
+Poster artwork is the only saturated colour on the screen; chrome never competes
+with it.
+
+## Materials
+
+Two layers, per Apple's guidance:
+
+### Which navigation appears
+
+One rule per form factor, resolved in JS (`matchMedia`) so the chrome can
+cross-fade instead of snapping at a CSS breakpoint:
+
+| Viewport  | Pointer | Chrome                                              |
+| --------- | ------- | --------------------------------------------------- |
+| `< 48rem` | any     | capsule tab bar at the bottom, pill drags to select |
+| `≥ 48rem` | coarse  | side rails: actions top-left, nav rail bottom-left  |
+| `≥ 48rem` | fine    | desktop sidebar + toolbar                           |
+
+The rail is the foldable grammar from the iPhone Duo reference: a glass capsule
+of 40px action circles pinned top-left, and the destination capsule pinned
+bottom-left, with the content column reserved (`padding-left: 4rem`). It never
+covers the last row the way the tab bar did. Rail and tab bar leave with
+`translateX(-130%)` / `translateY(150%)` plus opacity, the sidebar animates its
+width, and the content's padding transitions on the same curve — so rotating a
+tablet or resizing a window is a morph, not a repaint.
+
+- **Chrome (Liquid Glass):** toolbar controls, popovers, menus, tab bar, rails.
+  `backdrop-filter: blur(28–48px) saturate(180–190%)`, an inset specular line,
+  a 1px light border, and a soft outer shadow. Controls float as separate
+  capsules with 8px gaps; there is no continuous toolbar bar.
+- **Panels:** the sidebar is an inset, rounded panel (`18px`) floating on the
+  window canvas with a soft shadow, the Tahoe window grammar — not a full-height
+  column butted against the content.
+- **Content (standard materials):** cards, hero, list rows, settings groups.
+  Solid or lightly tinted surfaces with hairlines. No glass inside the content
+  layer.
+
+A **lean paint profile** (`<html data-perf="low">`) swaps every glass surface for
+a solid one — sidebar, menus, toasts, toolbar scroll band, player chrome — drops
+the hero's blurred poster wash, disables pulses and View Transitions, and is the
+default on WebKitGTK/Linux, where shared-memory compositing makes
+`backdrop-filter` cost whole frames. 设置 → 外观 → 视觉效果 forces 自动 / 精简 /
+完整; the choice is applied before first paint from `app.html`.
+
+The sidebar is a floating glass panel (`.material-sidebar`: 76% material, 40px
+blur, hairline, panel elevation). Nothing scrolls beneath it, so the material
+samples the window canvas rather than posters — no compositing artifacts, and
+it still reads as Tahoe chrome.
+
+## Geometry
+
+Concentric radii: window/hero 20–22, sidebar 18, panels 16, tiles and menus 12,
+controls 8–9, popup rows 7, chips, search fields, selects, segmented controls,
+the tab bar and both rails fully rounded. A popup always sits one radius step inside the
+radius of what it opens from.
+
+Spacing follows a 4px grid: 4, 8, 12, 16, 20, 24, 32, 40. Sidebar 232px,
+toolbar 56px, page gutters 20px (32px on wide windows), shelf gap 12px,
+poster grid gap 12 × 20. Page gutters are `--page-x`: 16 → 24 → 32 by breakpoint,
+and shelves bleed to that gutter.
+
+Poster grids step by breakpoint rather than squeezing in whatever fits: three
+cards on a phone, four from 640, then five/six/seven as the window earns it. A
+narrow window shows fewer, larger posters instead of a wall of thumbnails. Shelf rails size their cards with `clamp(7rem, 8.2vw, 10rem)`
+so both surfaces feel like the same collection at different scales.
+
+Controls: buttons 28/32/36 tall, search field 28 (toolbar) or 36 (page),
+text fields 32, selects 28/32, switches 42 × 24, segmented control 32 with a
+raised thumb, sidebar rows 32 with a 9px radius. Toolbar controls are 28px so
+the search capsule and the circular buttons share one baseline.
+
+## Components
+
+- `ui/Button` — glass secondary, amber primary, ghost, danger; no anchor variant.
+- `ui/SegmentedControl` — capsule tablist with a sliding raised thumb.
+- `ui/SearchField` — one input for both places: 28px capsule in the toolbar,
+  36px on a page. Magnifier 12px, 12.5–13px text, clear control appears only
+  with a value, Escape clears then blurs, ⌘F focuses it from anywhere.
+- `ui/TextField` — labelled field: 11px label, 32px input, helper or error text,
+  accent ring on focus, `aria-invalid` on error.
+- `ui/Select` — a real pop-up button plus a custom `role="listbox"` in the top
+  layer: capsule trigger, 12px list, 28px rows, checkmark on the current option,
+  arrow/Home/End/typeahead keys, Esc and outside-click close, focus returned to
+  the trigger. The list centres on its trigger when it is wider, and left-aligns
+  when narrower. No native picker anywhere (the native one cannot be branded in
+  WebKitGTK, and `appearance: base-select` is not supported there yet).
+- `ui/PosterCard` — 2:3 art, 12px radius, score as a glass badge on the artwork,
+  then title (12.5), a caption line (`year · genre`, or the caller's label) and
+  an optional credit line (`导演 …` / `主演 …`). Keeping the score on the art
+  buys a second text line without making cards taller. Right-click menu
+  (`ui/Menu`).
+- Side rail (`+layout.svelte`, compact touch) — actions (搜索, 设置) and
+  destinations (首页, 浏览, 片库) as two vertical glass capsules, 40px circles,
+  selection pill sliding with `translateY` and spring easing. Labels stay in
+  `aria-label`; the icons carry the meaning.
+- `ui/Shelf` — horizontally snapping rail with hover chevrons, no visible
+  scrollbar; touch swipe on tablets.
+- `ui/Menu` — top-layer popover at 94% material (menus must stay readable over
+  poster art), 12px radius, 5px inset, 26px rows, 13px text, amber row
+  highlight with dark label, checkmark column, right-aligned shortcuts, section
+  headings and separators, arrow/Home/End keys, Esc and outside-click dismiss
+  with focus returned to the trigger.
+- `ui/SettingsGroup` / `ui/SettingsRow` — inset grouped lists.
+- Toasts — sonner keeps the motion; the surface is the 12px menu material,
+  13px/500 title, 12px description, compact (fit-content, centred).
+- `components/VideoSourceOverlay` — the title page. Below `lg` it is a full
+  screen cover with its own header, hero poster, rating, `year · genre ·
+region · runtime`, director/cast, 简介 and 豆瓣短评 above the line list; at
+  `lg` it becomes the two-pane dialog. Fastest line first, signal bars from
+  measured latency, accent reserved for the "最快" marker. Metadata comes from
+  `subject_abstract`; a synopsis is only reused when a source's title matches
+  exactly, because the search is fuzzy and happily returns 我不是食神.
+- Filter sheet — compact widths fold 类型/地区/评分 into one 筛选 button that
+  opens a bottom sheet of 36px chips; the selected filters come back as
+  removable chips above the grid. Desktop keeps the three selects.
+- `components/PlayerControls` — floating chrome over video in two states. While
+  playing: a 36px back circle, a centred title/source pill and a 选集 capsule
+  (the menu button, same Liquid Glass anatomy as the toolbar capsules), plus one
+  compact transport panel with the amber scrubber, buffered range, remaining
+  time, amber play, ±10s, volume, debug and fullscreen. Pausing opens the
+  curtain over a bottom and left gradient: the title at display size with its
+  source/episode line, the large amber play between ±10s circles, a full-width
+  scrubber with elapsed and total time, then 选集 / 播放设置 capsules with mute,
+  volume, debug and fullscreen trailing. The chrome material is
+  `--player-chrome` (72% black); the lean profile makes it solid. The scrubber
+  shows a hover time and is keyboard-operable; debug opens a panel with preload
+  stats, worker chips and the live console log stream instead of a separate
+  overlay.
+- `components/TrafficLights` — real window controls on Windows/Linux, 12px.
+  The whole custom chrome is optional: 设置 → 系统窗口装饰 hands the frame back
+  to the OS (`setDecorations`) and the lights disappear, leaving the 10px strip
+  behind the sidebar. Nothing else in the layout moves.
+- Sidebar filters — 固定到边栏 on the browse page stores the current
+  类型/地区/评分 combination as a `/browse?…` link under a 筛选 heading in the
+  sidebar. Compact widths have no sidebar, so the same feature lives in the
+  filter sheet: a 已固定 list at the top (tap to apply, ✕ to unpin) and a
+  固定这组筛选 toggle at the bottom, wired to the same store and the same
+  file on disk. A pin is just a link, so it deep-links, highlights when its query is
+  the current one, and unpins from a hover ✕ (no hidden drag or menus).
+  Selecting filters rewrites the URL with a shallow replace, so the address bar
+  and the pins never drift apart.
+
+## Motion
+
+Three durations, one curve family: `--dur-1` 90ms (press, menu), `--dur-2`
+140ms (colour, hover, exit), `--dur-3` 240ms (thumb slides, sheets), all on
+`cubic-bezier(.32,.72,0,1)`.
+
+- Menus enter from the corner nearest their anchor: 4px rise plus 0.97 → 1
+  scale in 90ms, exit over 140ms with `display`/`overlay` as discrete
+  properties, so the popover stays painted until it has faded.
+- Route changes use the View Transitions API on the content area only
+  (`view-transition-name: app-content`, root snapshots disabled): old fades
+  down 130ms, new rises 5px in 200ms. Where VT is missing, the same fade runs
+  as a WAAPI fallback — no remount, no layout thrash.
+- Bottom sheets (`data-sheet="bottom"`) fly the full height of the panel in
+  420ms on the expo-out curve, so they read as a sheet arriving rather than a
+  card popping; desktop dialogs keep the 8px rise.
+- Dialogs animate with WAAPI, not CSS `allow-discrete`: the sheet fades and
+  rises 8px in 200ms on open, and the close runs 150ms _before_ `dialog.close()`
+  so WebKitGTK (no discrete `display` transitions) animates too.
+- Source sheets animate their own height (240ms) when skeletons turn into
+  results, so loading never snaps the card.
+- Only `transform`, `scale`, `translate`, `opacity` and colour are animated;
+  never `width`, `height` or `top`.
+- `prefers-reduced-motion: reduce` removes every transition and animation.
+
+Scroll edges: content keeps moving behind the chrome, so the boundary is a
+9px masked blur plus a 70% scrim that fades out over 72px (mask opaque to 38%,
+then dissolving). Nothing is fully hidden — a card passing under the toolbar is
+frosted, not erased. The lean profile keeps the scrim and drops the blur.
+Scrollbars are themed on both engines (`scrollbar-width: thin` +
+`::-webkit-scrollbar`): 11px rail, transparent track, 5px rounded thumb in
+`--scrollbar`, brighter on hover.
+
+## States
+
+Hover lifts cards 2px (only on devices with a pointer) and brightens surfaces;
+press scales to 0.97; focus is a 2px amber outline with 1px offset; disabled is
+35% opacity. Hover-only affordances (shelf arrows) are always visible under
+`@media (hover: none)`, so tablets and touch laptops never hide a control. Empty states carry
+an icon, one sentence, and one action. Loading uses skeletons shaped like the
+final content, never a spinner over the whole page.
+
+## Do not
+
+- No gradient text, no glass in the content layer, no coloured glow on buttons.
+- No emoji or Unicode glyphs as icons; Phosphor at matching weights (fill for
+  the active item).
+- Sidebar selection is the accent tint (Tahoe's selected capsule), never a grey row.
+- No pure black outside the player.
+- No animated layout properties, no transition on `all`, no bounce beyond the
+  single 0.97 press scale.

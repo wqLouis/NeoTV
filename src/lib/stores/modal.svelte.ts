@@ -1,4 +1,4 @@
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 
 export interface ModalInfo {

@@ -57,6 +57,8 @@ pub fn run() {
             commands::favourites_add,
             commands::favourites_remove,
             commands::favourites_clear,
+            commands::pins_load,
+            commands::pins_save,
             commands::speed_cache_load,
             commands::speed_cache_save,
             commands::speed_cache_clear_all,
@@ -70,7 +72,8 @@ pub fn run() {
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             commands::window_close,
             #[cfg(any(target_os = "windows", target_os = "linux"))]
-            commands::window_is_maximized
+            commands::window_is_maximized,
+            commands::system_accent_color
         ])
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
@@ -84,6 +87,7 @@ pub fn run() {
             tauri::async_runtime::spawn(cache::load_from_disk());
 
             app.manage(storage::Storage::new(app_data_dir.clone()));
+            app.manage(storage::PinsStorage::new(app_data_dir.clone()));
             app.manage(storage::SpeedCacheStorage::new(app_data_dir));
 
             if let Some(window) = app.get_webview_window("main") {
@@ -120,13 +124,38 @@ fn log_level() -> log::LevelFilter {
 /// proprietary drivers, and enables HLS playback through GStreamer.
 #[cfg(target_os = "linux")]
 fn prepare_linux_webview() {
-    webkit2gtk_nvidia_quirk::apply_workaround_with_options(
-        webkit2gtk_nvidia_quirk::ApplyWorkaroundOptions::default(),
-    );
+    /*
+     * Auto-detect NVIDIA + session type, but let users override on the command
+     * line when frames stall: `--disable-dmabuf-renderer` forces the shared
+     * memory path, `--disable-nv-explicit-sync` is the Wayland counterpart.
+     * Both are sessions where backdrop-filter becomes very expensive, which is
+     * what the UI's lean paint profile compensates for.
+     */
+    let args: Vec<String> = std::env::args().collect();
+    let force_dmabuf = args.iter().any(|arg| arg == "--disable-dmabuf-renderer");
+    let force_nv_sync = args.iter().any(|arg| arg == "--disable-nv-explicit-sync");
+    let keep_dmabuf = args.iter().any(|arg| arg == "--keep-dmabuf");
+
+    if keep_dmabuf {
+        /*
+         * Opt out of the automatic workaround: the NVIDIA GPU keeps the DMABUF
+         * path (hardware frames, no copy). On Hyprland this can hit the missing
+         * acquire-point protocol error, so it is an explicit choice.
+         */
+        info!("DMABUF renderer kept (--keep-dmabuf); no NVIDIA workaround applied");
+    } else {
+        webkit2gtk_nvidia_quirk::apply_workaround_with_options(
+            webkit2gtk_nvidia_quirk::ApplyWorkaroundOptions::default()
+                .force_disable_dmabuf(force_dmabuf)
+                .force_disable_nv_explicit_sync(force_nv_sync),
+        );
+    }
 
     info!(
-        "GPU workaround applied: {:?}",
-        webkit2gtk_nvidia_quirk::needs_workaround()
+        "GPU workaround applied: {:?} (dmabuf renderer disabled: {:?}, NVIDIA explicit sync disabled: {:?})",
+        webkit2gtk_nvidia_quirk::needs_workaround(),
+        std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").ok(),
+        std::env::var("__NV_DISABLE_EXPLICIT_SYNC").ok()
     );
 
     // SAFETY: called before any other thread reads the environment.
