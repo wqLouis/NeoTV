@@ -16,7 +16,8 @@ A modern video streaming application built with **Tauri 2.x** (Rust backend) and
 | i18n        | Paraglide (inlang)                  | Internationalization            |
 | State       | Svelte `$state` stores             | Reactive state management       |
 | HTTP        | reqwest (Rust)                      | Proxied HTTP requests           |
-| Cache       | LRU in-memory + disk (Rust)         | Image & data caching            |
+| Logging     | log + tauri-plugin-log              | Stdout + rotating log file      |
+| Cache       | moka (weighted, concurrent) + MessagePack | Image & data caching     |
 | Transcoding | FFmpeg                              | Hardware-accelerated transcoding|
 
 ## Project Structure
@@ -79,15 +80,17 @@ NeoTV/
 │   ├── src/
 │   │   ├── lib.rs                       # Tauri app setup, plugin registration
 │   │   ├── main.rs                      # Entry point (calls lib::run)
-│   │   ├── commands.rs                  # Tauri command handlers
-│   │   ├── api.rs                       # HTTP request execution
-│   │   ├── cache.rs                     # LRU memory + disk cache
-│   │   ├── config.rs                    # API source definitions
-│   │   ├── error.rs                     # HttpError type
+│   │   ├── commands.rs                  # Tauri command handlers (thin adapters)
+│   │   ├── api.rs                       # Generic HTTP proxy command support
+│   │   ├── cache.rs                     # moka memory cache + MessagePack disk cache
+│   │   ├── config.rs                    # Compile-time (phf) API source catalogue
+│   │   ├── error.rs                     # AppError (thiserror) + HttpError DTO
 │   │   ├── gst_check.rs                 # Linux gst-libav detection
-│   │   ├── http.rs                      # Reusable HTTP client
+│   │   ├── http.rs                      # Shared HTTP client + URL helpers
 │   │   ├── m3u8.rs                      # M3U8 parsing, ad filtering, URL rewrite
+│   │   ├── network.rs                   # Active network identification
 │   │   ├── preloader.rs                 # HLS segment prefetcher (proactive cache)
+│   │   ├── speedtest.rs                 # API source latency/throughput probes
 │   │   └── storage.rs                   # History & favourites persistence
 │   └── tauri.conf.json                  # Tauri configuration
 ├── scripts/                             # Build scripts
@@ -149,24 +152,27 @@ The Rust backend provides everything the frontend can't do from the browser:
 - **HTTP proxying** — fetch remote content with proper headers, avoid CORS
 - **M3U8 processing** — parse playlists, filter ads, resolve variant playlists, rewrite relative URLs to absolute
 - **Segment prefetching** — proactive HLS segment cache for instant playback
-- **Caching** — LRU memory + disk cache for images and API responses
+- **Caching** — weighted in-memory (moka) + MessagePack disk cache for images and API responses
 - **Persistence** — history and favorites stored as JSON files
 - **Speed testing** — measure API source latency and throughput
 - **Platform integration** — detect missing codecs (gst-libav on Linux), identify WiFi network, window controls
+- **Logging** — `log` macros routed to stdout and a rotating file in the OS log directory (`tauri-plugin-log`)
 
 #### Key Modules
 
 | Module | Responsibility |
 |--------|---------------|
-| `commands.rs` | All Tauri commands exposed to the frontend via `invoke()` |
-| `api.rs` | HTTP request execution with custom headers, timeout, retries |
-| `m3u8.rs` | M3U8 playlist parsing, ad segment filtering, variant selection, URL absolutification |
-| `preloader.rs` | HLS segment prefetcher — proactively caches segments by index, only evicts played segments |
-| `cache.rs` | LRU in-memory cache with optional disk persistence for images and API responses |
-| `config.rs` | API source definitions (URLs, names) used by speed testing |
-| `storage.rs` | JSON file-based persistence for history and favorites |
-| `http.rs` | Shared HTTP client with connection pooling, used by cache and m3u8 modules |
-| `error.rs` | `HttpError` type for fallible Tauri commands |
+| `commands.rs` | Tauri commands exposed via `invoke()`; each one delegates to a module below |
+| `api.rs` | Generic HTTP proxy: method/header validation, per-call timeout on the shared client |
+| `m3u8.rs` | Playlist detection, variant selection via `m3u8-rs`, ad filtering, URI absolutisation |
+| `preloader.rs` | Byte-bounded moka cache filled by a bounded pool of segment workers |
+| `cache.rs` | Weighted moka memory tier with MessagePack files on disk and per-entry TTLs |
+| `config.rs` | API source catalogue as a `phf::Map` (perfect hashing, no lazy init); see [API_SOURCES.md](API_SOURCES.md) |
+| `storage.rs` | `parking_lot::RwLock`-guarded history/favourites with atomic JSON writes |
+| `speedtest.rs` | Source latency and throughput probes, results cached per source |
+| `network.rs` | Active network identifier (Wi-Fi SSID via `iw`/`nmcli` on Linux) |
+| `http.rs` | One pooled `reqwest::Client` plus `url`-based base/resolve helpers |
+| `error.rs` | `AppError` (thiserror) internally, `HttpError` at the IPC boundary |
 | `gst_check.rs` | Linux GStreamer libav codec detection (Linux-only) |
 
 ### 3. Video Playback Architecture
@@ -214,35 +220,33 @@ The preloader proactively caches HLS segments in the background so they're avail
 ```
 PRELOADER.start(content, base_url)
     │
-    ├── Parse all segment URLs from M3U8
-    ├── Spawn N workers (default: 6)
-    └── Workers fetch segments sequentially
+    ├── Resolve all segment URLs from the playlist
+    ├── Build a fresh byte-bounded moka cache
+    └── Spawn N workers (default: 6) that claim segments by index
 
-CacheData (single mutex)
-├── entries: HashMap<url, CachedSegment>
-├── lru: VecDeque (insertion order)
-├── indices: HashMap<url, segment_index>
-├── total_bytes
-└── max_bytes
+Cache (moka, weight = segment size)
+├── max_capacity = configured budget (512 MB default)
+├── sharded, concurrent, lock-free reads
+└── LRU/TinyLFU eviction handled by the cache
 
-   played_up_to tracks highest segment requested by player
-   └── eviction only removes segments with index < played_up_to
+   Workers need no locks: they insert into the shared cache and any
+   segment evicted before playback is refetched by `get_or_fetch`.
 ```
 
 ### 5. Caching Strategy
 
 #### Image Cache
-- **LRU memory cache** with disk persistence
+- Weighted in-memory cache (moka) backed by MessagePack files named after the URL's SHA-256
 - Images are base64-encoded and returned as data URLs
 - TTL: 1 hour for cached responses
 
 #### API Response Cache
-- HTTP responses cached in memory for 10 minutes
+- HTTP responses cached in both tiers for 10 minutes (per-entry TTL)
 - Used by `make_http_request` for search queries and Douban API calls
 - Only caches non-video/audio content under 5MB
 
 #### Speed Cache
-- In-memory cache with disk persistence per WiFi network
+- In-memory cache (moka, 30-minute TTL) with disk persistence per WiFi network
 - Used to speed up source ranking without re-testing
 - 30-minute TTL
 
@@ -334,5 +338,5 @@ See [SIGNING.md](SIGNING.md) for Windows code signing setup.
 | `src-tauri/src/commands.rs` | All Tauri commands |
 | `src-tauri/src/m3u8.rs` | M3U8 parsing and ad filtering |
 | `src-tauri/src/preloader.rs` | HLS segment prefetcher |
-| `src-tauri/src/cache.rs` | Memory and disk cache |
+| `src-tauri/src/cache.rs` | Memory (moka) and disk (MessagePack) cache |
 | `src/lib/stores/settings.svelte.ts` | Settings including TV nav mode |

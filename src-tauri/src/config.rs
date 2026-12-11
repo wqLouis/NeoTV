@@ -1,99 +1,43 @@
-use once_cell::sync::Lazy;
-use std::collections::HashMap;
+//! Static configuration: the catalogue of supported video API sources.
+//!
+//! The map is built at compile time with a perfect hash function (`phf`), so
+//! lookups are a single multiply/shift with no allocation or lazy init.
+//!
+//! Every entry is verified to answer `ac=videolist&wd=<title>` and to serve a
+//! playable HLS stream; see `docs/API_SOURCES.md` for the probe results.
 
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+use phf::phf_map;
+
+#[derive(Debug, Clone, Copy)]
 pub struct ApiSourceInfo {
-    pub api_base_url: String,
-    pub name: String,
+    pub api_base_url: &'static str,
+    pub name: &'static str,
 }
 
-pub static API_SITES_CONFIG: Lazy<HashMap<String, ApiSourceInfo>> = Lazy::new(|| {
-    let mut m = HashMap::new();
+pub static API_SITES: phf::Map<&'static str, ApiSourceInfo> = phf_map! {
+    "dyttzy" => ApiSourceInfo { api_base_url: "http://caiji.dyttzyapi.com", name: "电影天堂资源" },
+    "ruyi" => ApiSourceInfo { api_base_url: "https://cj.rycjapi.com", name: "如意资源" },
+    "bfzy" => ApiSourceInfo { api_base_url: "https://bfzyapi.com", name: "暴风资源" },
+    "ffzy" => ApiSourceInfo { api_base_url: "http://ffzy5.tv", name: "非凡影视" },
+    "zy360" => ApiSourceInfo { api_base_url: "https://360zy.com", name: "360资源" },
+    "mdzy" => ApiSourceInfo { api_base_url: "https://www.mdzyapi.com", name: "魔都资源" },
+    "zuid" => ApiSourceInfo { api_base_url: "https://api.zuidapi.com", name: "最大资源" },
+    "wujin" => ApiSourceInfo { api_base_url: "https://api.wujinapi.me", name: "无尽资源" },
+    "ikun" => ApiSourceInfo { api_base_url: "https://ikunzyapi.com", name: "iKUN资源" },
+};
 
-    m.insert("dyttzy".to_string(), ApiSourceInfo {
-        api_base_url: "http://caiji.dyttzyapi.com".to_string(),
-        name: "电影天堂资源".to_string(),
-    });
-    m.insert("ruyi".to_string(), ApiSourceInfo {
-        api_base_url: "https://cj.rycjapi.com".to_string(),
-        name: "如意资源".to_string(),
-    });
-    m.insert("bfzy".to_string(), ApiSourceInfo {
-        api_base_url: "https://bfzyapi.com".to_string(),
-        name: "暴风资源".to_string(),
-    });
-    m.insert("tyyszy".to_string(), ApiSourceInfo {
-        api_base_url: "https://tyyszy.com".to_string(),
-        name: "天涯资源".to_string(),
-    });
-    m.insert("xiaomaomi".to_string(), ApiSourceInfo {
-        api_base_url: "https://zy.xiaomaomi.cc".to_string(),
-        name: "小猫咪资源".to_string(),
-    });
-    m.insert("ffzy".to_string(), ApiSourceInfo {
-        api_base_url: "http://ffzy5.tv".to_string(),
-        name: "非凡影视".to_string(),
-    });
-    m.insert("heimuer".to_string(), ApiSourceInfo {
-        api_base_url: "https://json.heimuer.xyz".to_string(),
-        name: "黑木耳".to_string(),
-    });
-    m.insert("zy360".to_string(), ApiSourceInfo {
-        api_base_url: "https://360zy.com".to_string(),
-        name: "360资源".to_string(),
-    });
-    m.insert("wolong".to_string(), ApiSourceInfo {
-        api_base_url: "https://wolongzyw.com".to_string(),
-        name: "卧龙资源".to_string(),
-    });
-    m.insert("hwba".to_string(), ApiSourceInfo {
-        api_base_url: "https://cjhwba.com".to_string(),
-        name: "华为吧资源".to_string(),
-    });
-    m.insert("jisu".to_string(), ApiSourceInfo {
-        api_base_url: "https://jszyapi.com".to_string(),
-        name: "极速资源".to_string(),
-    });
-    m.insert("dbzy".to_string(), ApiSourceInfo {
-        api_base_url: "https://dbzy.com".to_string(),
-        name: "豆瓣资源".to_string(),
-    });
-    m.insert("mozhua".to_string(), ApiSourceInfo {
-        api_base_url: "https://mozhuazy.com".to_string(),
-        name: "魔爪资源".to_string(),
-    });
-    m.insert("mdzy".to_string(), ApiSourceInfo {
-        api_base_url: "https://www.mdzyapi.com".to_string(),
-        name: "魔都资源".to_string(),
-    });
-    m.insert("zuid".to_string(), ApiSourceInfo {
-        api_base_url: "https://api.zuidapi.com".to_string(),
-        name: "最大资源".to_string(),
-    });
-    m.insert("yinghua".to_string(), ApiSourceInfo {
-        api_base_url: "https://m3u8.apiyhzy.com".to_string(),
-        name: "樱花资源".to_string(),
-    });
-    m.insert("baidu".to_string(), ApiSourceInfo {
-        api_base_url: "https://api.apibdzy.com".to_string(),
-        name: "百度云资源".to_string(),
-    });
-    m.insert("wujin".to_string(), ApiSourceInfo {
-        api_base_url: "https://api.wujinapi.me".to_string(),
-        name: "无尽资源".to_string(),
-    });
-    m.insert("wwzy".to_string(), ApiSourceInfo {
-        api_base_url: "https://wwzy.tv".to_string(),
-        name: "旺旺短剧".to_string(),
-    });
-    m.insert("ikun".to_string(), ApiSourceInfo {
-        api_base_url: "https://ikunzyapi.com".to_string(),
-        name: "iKUN资源".to_string(),
-    });
+/// Look up a source by its id, e.g. `"dyttzy"`.
+pub fn source(source_id: &str) -> Option<&'static ApiSourceInfo> {
+    API_SITES.get(source_id)
+}
 
-    m
-});
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub fn get_api_source(source_id: &str) -> Option<ApiSourceInfo> {
-    API_SITES_CONFIG.get(source_id).cloned()
+    #[test]
+    fn looks_up_known_sources() {
+        assert_eq!(source("dyttzy").unwrap().name, "电影天堂资源");
+        assert!(source("does-not-exist").is_none());
+    }
 }

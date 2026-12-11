@@ -1,7 +1,23 @@
-use crate::error::HttpError;
-use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT, CONTENT_TYPE};
-use serde::{Deserialize, Serialize};
+//! Generic "proxy any HTTP request" command support.
+//!
+//! Requests originate in the webview, so URLs, methods and headers are
+//! untrusted input: they are validated while the request is built on top of the
+//! shared pooled client, with a per-call deadline.
+
 use std::collections::HashMap;
+use std::time::Duration;
+
+use log::debug;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
+use reqwest::{Method, RequestBuilder};
+use serde::{Deserialize, Serialize};
+
+use crate::error::AppError;
+use crate::http;
+
+const DEFAULT_TIMEOUT_SECS: f64 = 20.0;
+/// Upper bound on a single proxied request.
+const MAX_TIMEOUT_SECS: f64 = 120.0;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct HttpRequestOptions {
@@ -9,7 +25,8 @@ pub struct HttpRequestOptions {
     pub method: Option<String>,
     pub headers: Option<HashMap<String, String>>,
     pub body: Option<serde_json::Value>,
-    pub timeout_secs: Option<u64>,
+    /// Fractional seconds are accepted, so `timeout_ms / 1000` works as-is.
+    pub timeout_secs: Option<f64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -21,111 +38,194 @@ pub struct HttpResponse {
     pub cached: bool,
 }
 
-pub async fn http_request(options: HttpRequestOptions) -> Result<HttpResponse, HttpError> {
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-
-    eprintln!("[{}][DEBUG][API] http_request called: {} {:?}", timestamp, options.url, options.method);
-
-    let client_builder = reqwest::Client::builder();
-
-    let timeout_duration = std::time::Duration::from_secs(options.timeout_secs.unwrap_or(20));
-    let client = match client_builder.timeout(timeout_duration).build() {
-        Ok(c) => c,
-        Err(e) => {
-            let err_msg = format!("Failed to build HTTP client: {}", e);
-            eprintln!("[API] {}", err_msg);
-            return Err(HttpError {
-                error: "Failed to build HTTP client".to_string(),
-                details: Some(e.to_string()),
-            });
-        }
-    };
-
-    let method_str = options.method.unwrap_or_else(|| "GET".to_string());
-    let method_for_reqwest = match method_str.to_uppercase().as_str() {
-        "POST" => reqwest::Method::POST,
-        "PUT" => reqwest::Method::PUT,
-        "DELETE" => reqwest::Method::DELETE,
-        "PATCH" => reqwest::Method::PATCH,
-        _ => reqwest::Method::GET,
-    };
-
-    let mut request_builder = client.request(method_for_reqwest.clone(), &options.url);
-
-    let mut req_headers = HeaderMap::new();
-    req_headers.insert(USER_AGENT, HeaderValue::from_static("NeoTV-TauriApp/1.0"));
-
-    if let Some(h) = options.headers {
-        for (key, value) in h {
-            if let Ok(header_name) = reqwest::header::HeaderName::from_bytes(key.as_bytes()) {
-                if let Ok(header_value) = HeaderValue::from_str(&value) {
-                    req_headers.insert(header_name, header_value);
-                }
-            }
+impl HttpResponse {
+    /// A response served from the cache.
+    pub fn cached(body: String) -> Self {
+        Self {
+            status: 200,
+            headers: HashMap::new(),
+            body,
+            cached: true,
         }
     }
-    request_builder = request_builder.headers(req_headers.clone());
+}
 
-    if let Some(body_value) = options.body {
-        let content_type_is_json = req_headers.get(CONTENT_TYPE).map_or(false, |ct| {
-            ct.to_str().unwrap_or("").contains("application/json")
-        });
+pub async fn http_request(options: HttpRequestOptions) -> Result<HttpResponse, AppError> {
+    let HttpRequestOptions {
+        url,
+        method,
+        headers,
+        body,
+        timeout_secs,
+    } = options;
 
-        if method_str.eq_ignore_ascii_case("POST")
-            || method_str.eq_ignore_ascii_case("PUT")
-            || method_str.eq_ignore_ascii_case("PATCH")
-        {
-            if content_type_is_json {
-                request_builder = request_builder.json(&body_value);
-            } else if let Some(body_str) = body_value.as_str() {
-                request_builder = request_builder.body(body_str.to_string());
-            } else {
-                request_builder = request_builder.body(body_value.to_string());
-            }
+    let method = parse_method(method.as_deref());
+    let headers = build_headers(headers);
+    let sends_json = is_json(&headers);
+
+    let mut request = http::client()
+        .request(method.clone(), &url)
+        .timeout(request_timeout(timeout_secs))
+        .headers(headers);
+
+    if let Some(body) = body.filter(|_| has_body(&method)) {
+        request = attach_body(request, body, sends_json);
+    }
+
+    debug!("{method} {url}");
+    let response = request.send().await?;
+    let status = response.status().as_u16();
+    let headers = collect_headers(response.headers());
+    let body = response.text().await?;
+
+    debug!("{method} {url} -> {status} ({} bytes)", body.len());
+
+    Ok(HttpResponse {
+        status,
+        headers,
+        body,
+        cached: false,
+    })
+}
+
+/// Methods that may carry a request body.
+fn has_body(method: &Method) -> bool {
+    [Method::POST, Method::PUT, Method::PATCH].contains(method)
+}
+
+/// Whether the caller declared a JSON payload.
+fn is_json(headers: &HeaderMap) -> bool {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("application/json"))
+}
+
+/// Serialises `body` as JSON when the caller declared JSON, otherwise as a raw
+/// string (or the JSON text as a last resort).
+fn attach_body(
+    request: RequestBuilder,
+    body: serde_json::Value,
+    sends_json: bool,
+) -> RequestBuilder {
+    if sends_json {
+        return request.json(&body);
+    }
+
+    match body {
+        serde_json::Value::String(text) => request.body(text),
+        other => request.body(other.to_string()),
+    }
+}
+
+fn collect_headers(headers: &HeaderMap) -> HashMap<String, String> {
+    headers
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|value| (name.as_str().to_owned(), value.to_owned()))
+        })
+        .collect()
+}
+
+/// Clamps the caller-provided deadline into a sane range.
+fn request_timeout(timeout_secs: Option<f64>) -> Duration {
+    let seconds = timeout_secs
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+        .unwrap_or(DEFAULT_TIMEOUT_SECS)
+        .min(MAX_TIMEOUT_SECS);
+
+    Duration::from_secs_f64(seconds)
+}
+
+fn parse_method(method: Option<&str>) -> Method {
+    match method.map(str::to_ascii_uppercase).as_deref() {
+        Some("POST") => Method::POST,
+        Some("PUT") => Method::PUT,
+        Some("DELETE") => Method::DELETE,
+        Some("PATCH") => Method::PATCH,
+        Some("HEAD") => Method::HEAD,
+        _ => Method::GET,
+    }
+}
+
+fn build_headers(headers: Option<HashMap<String, String>>) -> HeaderMap {
+    let headers = headers.unwrap_or_default();
+    let mut map = HeaderMap::with_capacity(headers.len() + 1);
+    map.insert(
+        reqwest::header::USER_AGENT,
+        HeaderValue::from_static(http::APP_USER_AGENT),
+    );
+
+    for (name, value) in headers {
+        // Malformed pairs are skipped rather than failing the whole request.
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(&value),
+        ) {
+            map.insert(name, value);
         }
     }
 
-    match request_builder.send().await {
-        Ok(response) => {
-            let status = response.status().as_u16();
-            let mut resp_headers = HashMap::new();
-            for (key, value) in response.headers().iter() {
-                if let Ok(val_str) = value.to_str() {
-                    resp_headers.insert(key.as_str().to_string(), val_str.to_string());
-                }
-            }
+    map
+}
 
-            match response.text().await {
-                Ok(text_body) => {
-                    let success_msg = format!("http_request successful! status={}, body_len={}", status, text_body.len());
-                    eprintln!("[API] {}", success_msg);
-                    Ok(HttpResponse {
-                        status,
-                        headers: resp_headers,
-                        body: text_body,
-                        cached: false,
-                    })
-                }
-                Err(e) => {
-                    let err_msg = format!("Failed to read response body: {}", e);
-                    eprintln!("[API] {}", err_msg);
-                    Err(HttpError {
-                        error: "Failed to read response body".to_string(),
-                        details: Some(e.to_string()),
-                    })
-                }
-            }
-        }
-        Err(e) => {
-            let err_msg = format!("http_request failed: {} - {}", options.url, e);
-            eprintln!("[API] {}", err_msg);
-            Err(HttpError {
-                error: "Request failed".to_string(),
-                details: Some(e.to_string()),
-            })
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_to_get_and_normalises_case() {
+        assert_eq!(parse_method(None), Method::GET);
+        assert_eq!(parse_method(Some("post")), Method::POST);
+        assert_eq!(parse_method(Some("PATCH")), Method::PATCH);
+        assert_eq!(parse_method(Some("nonsense")), Method::GET);
+    }
+
+    #[test]
+    fn request_timeouts_are_clamped() {
+        assert_eq!(request_timeout(None), Duration::from_secs_f64(20.0));
+        assert_eq!(request_timeout(Some(8.5)), Duration::from_secs_f64(8.5));
+        assert_eq!(request_timeout(Some(0.0)), Duration::from_secs_f64(20.0));
+        assert_eq!(request_timeout(Some(-1.0)), Duration::from_secs_f64(20.0));
+        assert_eq!(
+            request_timeout(Some(f64::NAN)),
+            Duration::from_secs_f64(20.0)
+        );
+        assert_eq!(
+            request_timeout(Some(9999.0)),
+            Duration::from_secs_f64(120.0)
+        );
+    }
+
+    #[test]
+    fn only_write_methods_carry_a_body() {
+        assert!(has_body(&Method::POST));
+        assert!(has_body(&Method::PATCH));
+        assert!(!has_body(&Method::GET));
+        assert!(!has_body(&Method::DELETE));
+    }
+
+    #[test]
+    fn detects_json_payloads() {
+        let json = HeaderMap::from_iter([(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/json; charset=utf-8"),
+        )]);
+        assert!(is_json(&json));
+        assert!(!is_json(&HeaderMap::new()));
+    }
+
+    #[test]
+    fn ignores_unparsable_headers() {
+        let headers = build_headers(Some(HashMap::from([
+            ("Accept".to_owned(), "application/json".to_owned()),
+            ("bad header".to_owned(), "x".to_owned()),
+        ])));
+
+        assert!(headers.contains_key("accept"));
+        assert_eq!(headers.len(), 2); // user-agent + accept
     }
 }

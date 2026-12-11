@@ -1,159 +1,145 @@
-use crate::http;
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+//! Two-level HTTP cache: an in-memory weighted cache backed by `MessagePack`
+//! files on disk.
+//!
+//! The memory tier is [`moka::sync::Cache`], a sharded concurrent cache with
+//! O(1) admission/eviction, byte-weighted capacity limits and per-entry TTLs.
+//!
+//! Disk files are named after the `SHA-256` of the URL, which keeps names short
+//! and filesystem-safe, and are written atomically.
+
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
-static CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
+use bytes::Bytes;
+use log::{debug, info, warn};
+use moka::policy::Expiry;
+use moka::sync::Cache;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-const MAX_CACHE_SIZE_BYTES: usize = 50 * 1024 * 1024;
-const MAX_CACHE_ENTRIES: usize = 500;
+use crate::error::AppError;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CacheEntry {
-    pub data: Vec<u8>,
-    pub content_type: String,
-    pub cached_at: u64,
-}
+/// Byte budget for the in-memory tier.
+const MEMORY_BUDGET_BYTES: u64 = 50 * 1024 * 1024;
+/// Default lifetime of a speed-test result.
+const SPEED_TTL: Duration = Duration::from_mins(30);
+/// Extension of on-disk cache entries.
+const DISK_EXTENSION: &str = "rmp";
 
-#[derive(Debug)]
-pub struct LruCache {
-    entries: BTreeMap<String, Arc<CacheEntry>>,
-    access_order: Vec<String>,
-    total_size: usize,
-}
-
-impl LruCache {
-    pub fn new() -> Self {
-        Self {
-            entries: BTreeMap::new(),
-            access_order: Vec::new(),
-            total_size: 0,
-        }
-    }
-
-    pub fn get(&mut self, key: &str) -> Option<Arc<CacheEntry>> {
-        if let Some(entry) = self.entries.get(key).cloned() {
-            if let Some(pos) = self.access_order.iter().position(|k| k == key) {
-                self.access_order.swap_remove(pos);
-                self.access_order.push(key.to_string());
-            }
-            Some(entry)
-        } else {
-            None
-        }
-    }
-
-    pub fn insert(&mut self, key: String, entry: Arc<CacheEntry>) {
-        let entry_size = entry.data.len();
-
-        if let Some(old) = self.entries.remove(&key) {
-            self.total_size -= old.data.len();
-            if let Some(pos) = self.access_order.iter().position(|k| k == &key) {
-                self.access_order.swap_remove(pos);
-            }
-        }
-
-        while self.entries.len() >= MAX_CACHE_ENTRIES || self.total_size + entry_size > MAX_CACHE_SIZE_BYTES {
-            if let Some(oldest) = self.access_order.first().cloned() {
-                if let Some(removed) = self.entries.remove(&oldest) {
-                    self.total_size -= removed.data.len();
-                    self.access_order.remove(0);
-                }
-            } else {
-                break;
-            }
-        }
-
-        self.total_size += entry_size;
-        self.entries.insert(key.clone(), entry);
-        self.access_order.push(key);
-    }
-
-    pub fn clear(&mut self) {
-        self.entries.clear();
-        self.access_order.clear();
-        self.total_size = 0;
-    }
-
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub fn size(&self) -> usize {
-        self.total_size
-    }
-}
-
-impl Default for LruCache {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-static MEM_CACHE: OnceLock<Mutex<LruCache>> = OnceLock::new();
+static HITS: AtomicU64 = AtomicU64::new(0);
+static MISSES: AtomicU64 = AtomicU64::new(0);
 static CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
-fn get_mem_cache() -> &'static Mutex<LruCache> {
-    MEM_CACHE.get_or_init(|| Mutex::new(LruCache::new()))
+/// A cached HTTP response. The same representation is used in memory and on
+/// disk (as `MessagePack`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CacheEntry {
+    /// Key this entry was stored under. Persisted as well, so a disk file can be
+    /// read back without decoding its name.
+    url: String,
+    pub content_type: String,
+    cached_at: u64,
+    ttl_secs: u64,
+    pub data: Bytes,
 }
 
+impl CacheEntry {
+    fn new(url: &str, data: Bytes, content_type: String, ttl_secs: u64, cached_at: u64) -> Self {
+        Self {
+            url: url.to_owned(),
+            content_type,
+            cached_at,
+            ttl_secs,
+            data,
+        }
+    }
+
+    /// The body as text, when it is valid UTF-8.
+    pub fn text(&self) -> Option<&str> {
+        std::str::from_utf8(&self.data).ok()
+    }
+
+    /// Lifetime left before the entry goes stale, if any.
+    fn remaining_ttl(&self, now: u64) -> Option<u64> {
+        let expires_at = self.cached_at.saturating_add(self.ttl_secs);
+        (expires_at > now).then(|| expires_at - now)
+    }
+
+    /// Keeps only the lifetime that is left, or `None` once the entry is stale.
+    fn refreshed(self, now: u64) -> Option<Self> {
+        Some(Self {
+            ttl_secs: self.remaining_ttl(now)?,
+            ..self
+        })
+    }
+}
+
+/// Per-entry TTL: the lifetime travels with the value, so one cache can serve
+/// callers that need different lifetimes.
+struct EntryExpiry;
+
+impl Expiry<String, Arc<CacheEntry>> for EntryExpiry {
+    fn expire_after_create(
+        &self,
+        _key: &String,
+        value: &Arc<CacheEntry>,
+        _created_at: Instant,
+    ) -> Option<Duration> {
+        Some(Duration::from_secs(value.ttl_secs.max(1)))
+    }
+
+    fn expire_after_update(
+        &self,
+        _key: &String,
+        value: &Arc<CacheEntry>,
+        _updated_at: Instant,
+        _current: Option<Duration>,
+    ) -> Option<Duration> {
+        Some(Duration::from_secs(value.ttl_secs.max(1)))
+    }
+}
+
+static MEMORY: LazyLock<Cache<String, Arc<CacheEntry>>> = LazyLock::new(|| {
+    Cache::builder()
+        .weigher(|_key: &String, entry: &Arc<CacheEntry>| -> u32 {
+            entry.data.len().clamp(1, u32::MAX as usize) as u32
+        })
+        .max_capacity(MEMORY_BUDGET_BYTES)
+        .expire_after(EntryExpiry)
+        .build()
+});
+
+/// Seconds since the Unix epoch, or `0` if the clock is before it.
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// Points the disk tier at `dir`. Called once from Tauri's setup hook.
 pub fn init_cache_dir(dir: PathBuf) {
     let _ = CACHE_DIR.set(dir);
 }
 
-fn get_cache_dir() -> PathBuf {
-    if let Some(dir) = CACHE_DIR.get() {
-        return dir.clone();
-    }
-    let dir = dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("neotv_cache");
-    dir
+fn cache_dir() -> PathBuf {
+    CACHE_DIR.get().cloned().unwrap_or_else(|| {
+        dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("neotv_cache")
+    })
 }
 
-fn encode_key(url: &str) -> String {
-    use base64::Engine;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(url.as_bytes())
+/// File name for a URL: the SHA-256 digest keeps names short and safe.
+fn file_for(url: &str) -> PathBuf {
+    let digest = Sha256::digest(url.as_bytes());
+    cache_dir().join(format!("{}.{DISK_EXTENSION}", hex::encode(digest)))
 }
 
-fn decode_key(encoded: &str) -> Option<String> {
-    use base64::Engine;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(encoded)
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-}
-
-fn get_cache_path(key: &str) -> PathBuf {
-    get_cache_dir().join(format!("cache_{}", key))
-}
-
-fn current_timestamp() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-fn is_expired(entry: &CacheEntry, ttl_secs: u64) -> bool {
-    current_timestamp() - entry.cached_at > ttl_secs
-}
-
-pub fn record_hit() {
-    CACHE_HITS.fetch_add(1, Ordering::Relaxed);
-}
-
-pub fn record_miss() {
-    CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
-}
-
-pub fn reset_stats() {
-    CACHE_HITS.store(0, Ordering::Relaxed);
-    CACHE_MISSES.store(0, Ordering::Relaxed);
-}
+// ---------------------------------------------------------------------------
+// Statistics
+// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CacheStats {
@@ -167,236 +153,206 @@ pub struct CacheStats {
     pub disk_size: usize,
 }
 
-pub async fn load_cache_from_disk() {
-    let cache_dir = get_cache_dir();
-    if !cache_dir.exists() {
-        eprintln!("[Cache] Cache dir does not exist: {:?}", cache_dir);
-        return;
+pub fn reset_stats() {
+    HITS.store(0, Ordering::Relaxed);
+    MISSES.store(0, Ordering::Relaxed);
+}
+
+// ---------------------------------------------------------------------------
+// Lookup / insertion
+// ---------------------------------------------------------------------------
+
+/// Returns the cached response for `url`, falling back to the disk tier.
+pub async fn get(url: &str) -> Option<Arc<CacheEntry>> {
+    if let Some(entry) = MEMORY.get(url) {
+        HITS.fetch_add(1, Ordering::Relaxed);
+        return Some(entry);
     }
 
-    let entries = match std::fs::read_dir(&cache_dir) {
-        Ok(iter) => iter,
-        Err(e) => {
-            eprintln!("[Cache] Failed to read cache dir: {}", e);
-            return;
+    let Some(entry) = read_from_disk(url).await else {
+        MISSES.fetch_add(1, Ordering::Relaxed);
+        return None;
+    };
+
+    MEMORY.insert(url.to_owned(), entry.clone());
+    HITS.fetch_add(1, Ordering::Relaxed);
+    Some(entry)
+}
+
+/// Stores a response in both tiers. `ttl_secs` is the entry's lifetime.
+pub async fn set(url: &str, data: Bytes, content_type: String, ttl_secs: u64) {
+    debug!(
+        "Caching {url} ({} bytes, ttl {ttl_secs}s, {content_type})",
+        data.len()
+    );
+
+    let entry = Arc::new(CacheEntry::new(
+        url,
+        data,
+        content_type,
+        ttl_secs,
+        now_secs(),
+    ));
+
+    MEMORY.insert(url.to_owned(), entry.clone());
+
+    if let Err(err) = write_to_disk(&entry).await {
+        warn!("Cannot persist {url}: {err}");
+    }
+}
+
+async fn read_from_disk(url: &str) -> Option<Arc<CacheEntry>> {
+    let path = file_for(url);
+    let bytes = tokio::fs::read(&path).await.ok()?;
+
+    let disk: CacheEntry = match rmp_serde::from_slice(&bytes) {
+        Ok(entry) => entry,
+        Err(err) => {
+            warn!("Corrupt cache file {}: {err}", path.display());
+            let _ = tokio::fs::remove_file(&path).await;
+            return None;
         }
     };
 
-    let mut loaded = 0;
-    let mut failed = 0;
-
-    for entry in entries {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                eprintln!("[Cache] Failed to read dir entry: {}", e);
-                continue;
-            }
-        };
-
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-
-        let filename = match path.file_name().and_then(|n| n.to_str()) {
-            Some(name) => name,
-            None => continue,
-        };
-
-        let encoded_key = match filename.strip_prefix("cache_") {
-            Some(key) => key,
-            None => continue,
-        };
-
-        let url = match decode_key(encoded_key) {
-            Some(decoded) => decoded,
-            None => {
-                eprintln!("[Cache] Failed to decode key: {}", encoded_key);
-                failed += 1;
-                continue;
-            }
-        };
-
-        let data = match tokio::fs::read(&path).await {
-            Ok(data) => data,
-            Err(e) => {
-                eprintln!("[Cache] Failed to read file {:?}: {}", path, e);
-                failed += 1;
-                continue;
-            }
-        };
-
-        let cache_entry: CacheEntry = match serde_json::from_slice(&data) {
-            Ok(entry) => entry,
-            Err(e) => {
-                eprintln!("[Cache] Failed to parse cache file {:?}: {}", path, e);
-                failed += 1;
-                continue;
-            }
-        };
-
-        if let Ok(mut cache) = get_mem_cache().lock() {
-            cache.insert(url, Arc::new(cache_entry));
-            loaded += 1;
-        }
+    if let Some(entry) = disk.refreshed(now_secs()) {
+        return Some(Arc::new(entry));
     }
 
-    eprintln!("[Cache] Loaded {} entries from disk, {} failed", loaded, failed);
-}
-
-pub async fn get_cached(url: &str, ttl_secs: u64) -> Option<Arc<CacheEntry>> {
-    if let Ok(mut cache) = get_mem_cache().lock() {
-        if let Some(entry) = cache.get(url) {
-            if !is_expired(entry.as_ref(), ttl_secs) {
-                record_hit();
-                return Some(entry);
-            }
-        }
-    }
-
-    let encoded_key = encode_key(url);
-    let path = get_cache_path(&encoded_key);
-    if path.exists() {
-        match tokio::fs::read(&path).await {
-            Ok(data) => {
-                match serde_json::from_slice::<CacheEntry>(&data) {
-                    Ok(entry) => {
-                        if !is_expired(&entry, ttl_secs) {
-                            let entry = Arc::new(entry);
-                            if let Ok(mut cache) = get_mem_cache().lock() {
-                                cache.insert(url.to_string(), entry.clone());
-                            }
-                            record_hit();
-                            return Some(entry);
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("[Cache] Failed to parse cache file {:?}: {}", path, e);
-                    }
-                }
-            }
-            Err(e) => {
-                eprintln!("[Cache] Failed to read cache file {:?}: {}", path, e);
-            }
-        }
-    }
-
-    record_miss();
+    let _ = tokio::fs::remove_file(&path).await;
     None
 }
 
-pub async fn set_cached(url: &str, data: Vec<u8>, content_type: String) {
-    let entry = CacheEntry {
-        data,
-        content_type,
-        cached_at: current_timestamp(),
-    };
+async fn write_to_disk(entry: &CacheEntry) -> Result<(), AppError> {
+    let dir = cache_dir();
+    tokio::fs::create_dir_all(&dir).await?;
 
-    let entry = Arc::new(entry);
+    let payload = rmp_serde::to_vec(entry)?;
 
-    if let Ok(mut cache) = get_mem_cache().lock() {
-        cache.insert(url.to_string(), entry.clone());
-    }
-
-    let encoded_key = encode_key(url);
-    let path = get_cache_path(&encoded_key);
-
-    let cache_dir = get_cache_dir();
-    if !cache_dir.exists() {
-        if let Err(e) = tokio::fs::create_dir_all(&cache_dir).await {
-            eprintln!("[Cache] Failed to create cache dir: {}", e);
-            return;
-        }
-    }
-
-    match serde_json::to_vec(entry.as_ref()) {
-        Ok(json) => {
-            if let Err(e) = tokio::fs::write(&path, &json).await {
-                eprintln!("[Cache] Failed to write cache file {:?}: {}", path, e);
-                return;
-            }
-            eprintln!("[Cache] Wrote cache: {} -> {:?}", url, path);
-        }
-        Err(e) => {
-            eprintln!("[Cache] Failed to serialize cache entry: {}", e);
-        }
-    }
+    let path = file_for(&entry.url);
+    // Write-then-rename: readers never observe a partial file.
+    let tmp = path.with_extension(format!("{DISK_EXTENSION}.tmp"));
+    tokio::fs::write(&tmp, &payload).await?;
+    tokio::fs::rename(&tmp, &path).await?;
+    Ok(())
 }
 
-pub async fn clear_cache() {
-    if let Ok(mut cache) = get_mem_cache().lock() {
-        cache.clear();
-    }
-
-    let cache_dir = get_cache_dir();
-    if !cache_dir.exists() {
+/// Warms the memory tier from disk. Called once at startup.
+pub async fn load_from_disk() {
+    let dir = cache_dir();
+    if !dir.exists() {
         return;
     }
 
-    match std::fs::read_dir(&cache_dir) {
-        Ok(entries) => {
-            for entry in entries {
-                if let Ok(entry) = entry {
-                    let _ = tokio::fs::remove_file(entry.path()).await;
-                }
-            }
+    let mut entries = match tokio::fs::read_dir(&dir).await {
+        Ok(entries) => entries,
+        Err(err) => {
+            warn!("Cannot read {}: {err}", dir.display());
+            return;
         }
-        Err(e) => {
-            eprintln!("[Cache] Failed to read cache dir: {}", e);
-        }
-    }
-    reset_stats();
-}
-
-pub async fn get_cache_stats() -> CacheStats {
-    let hits = CACHE_HITS.load(Ordering::Relaxed);
-    let misses = CACHE_MISSES.load(Ordering::Relaxed);
-    let total = hits + misses;
-    let hit_rate = if total > 0 { hits as f64 / total as f64 } else { 0.0 };
-
-    let (mem_count, mem_size) = if let Ok(cache) = get_mem_cache().lock() {
-        (cache.len(), cache.size())
-    } else {
-        (0, 0)
     };
 
-    let cache_dir = get_cache_dir();
-    let mut disk_count = 0;
-    let mut disk_size = 0;
+    let now = now_secs();
+    let (mut loaded, mut removed) = (0usize, 0usize);
 
-    if cache_dir.exists() {
-        if let Ok(entries) = std::fs::read_dir(&cache_dir) {
-            for entry in entries {
-                if let Ok(entry) = entry {
-                    if entry.path().is_file() {
-                        disk_count += 1;
-                        if let Ok(meta) = entry.metadata() {
-                            disk_size += meta.len() as usize;
-                        }
-                    }
-                }
+    while let Ok(Some(item)) = entries.next_entry().await {
+        let path = item.path();
+        let is_current_format = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(DISK_EXTENSION));
+        if !is_current_format {
+            // Anything that is not a cache entry is dropped.
+            if tokio::fs::remove_file(&path).await.is_ok() {
+                removed += 1;
             }
+            continue;
         }
+
+        let Some(entry) = load_entry(&path, now).await else {
+            let _ = tokio::fs::remove_file(&path).await;
+            removed += 1;
+            continue;
+        };
+
+        MEMORY.insert(entry.url.clone(), Arc::new(entry));
+        loaded += 1;
     }
+
+    info!("Restored {loaded} cache entries from disk ({removed} stale files removed)");
+}
+
+async fn load_entry(path: &Path, now: u64) -> Option<CacheEntry> {
+    let bytes = tokio::fs::read(path).await.ok()?;
+    let disk: CacheEntry = rmp_serde::from_slice(&bytes).ok()?;
+    disk.refreshed(now)
+}
+
+// ---------------------------------------------------------------------------
+// Maintenance
+// ---------------------------------------------------------------------------
+
+pub async fn clear() {
+    MEMORY.invalidate_all();
+    MEMORY.run_pending_tasks();
+    reset_stats();
+
+    let dir = cache_dir();
+    let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
+        return;
+    };
+
+    while let Ok(Some(item)) = entries.next_entry().await {
+        let _ = tokio::fs::remove_file(item.path()).await;
+    }
+}
+
+pub async fn stats() -> CacheStats {
+    let hits = HITS.load(Ordering::Relaxed);
+    let misses = MISSES.load(Ordering::Relaxed);
+    let total = hits + misses;
+
+    MEMORY.run_pending_tasks();
+
+    let (disk_count, disk_size) = disk_usage().await;
 
     CacheStats {
         hits,
         misses,
         total,
-        hit_rate,
-        mem_count,
-        mem_size,
+        hit_rate: if total == 0 {
+            0.0
+        } else {
+            hits as f64 / total as f64
+        },
+        mem_count: MEMORY.entry_count() as usize,
+        mem_size: MEMORY.weighted_size() as usize,
         disk_count,
         disk_size,
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SpeedTestCacheEntry {
-    pub result: SpeedTestResult,
-    pub cached_at: u64,
+async fn disk_usage() -> (usize, usize) {
+    let Ok(mut entries) = tokio::fs::read_dir(cache_dir()).await else {
+        return (0, 0);
+    };
+
+    let mut count = 0;
+    let mut size = 0;
+
+    while let Ok(Some(item)) = entries.next_entry().await {
+        if let Ok(metadata) = item.metadata().await {
+            if metadata.is_file() {
+                count += 1;
+                size += metadata.len() as usize;
+            }
+        }
+    }
+
+    (count, size)
 }
+
+// ---------------------------------------------------------------------------
+// Source speed-test results
+// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpeedTestResult {
@@ -409,94 +365,74 @@ pub struct SpeedTestResult {
     pub network_id: String,
 }
 
-#[derive(Debug)]
-pub struct SpeedCache {
-    entries: BTreeMap<String, SpeedTestCacheEntry>,
-    access_order: Vec<String>,
+static SPEED: LazyLock<Cache<String, SpeedTestResult>> =
+    LazyLock::new(|| Cache::builder().time_to_live(SPEED_TTL).build());
+
+pub fn speed_get(key: &str) -> Option<SpeedTestResult> {
+    SPEED.get(key)
 }
 
-impl SpeedCache {
-    pub fn new() -> Self {
-        Self {
-            entries: BTreeMap::new(),
-            access_order: Vec::new(),
-        }
-    }
-
-    pub fn get(&mut self, key: &str) -> Option<&SpeedTestCacheEntry> {
-        let exists = self.entries.contains_key(key);
-        if exists {
-            self.access_order.retain(|k| k != key);
-            self.access_order.push(key.to_string());
-            self.entries.get(key)
-        } else {
-            None
-        }
-    }
-
-    pub fn insert(&mut self, key: String, result: SpeedTestResult) {
-        self.access_order.retain(|k| k != &key);
-
-        let entry = SpeedTestCacheEntry {
-            result,
-            cached_at: current_timestamp(),
-        };
-        self.entries.insert(key.clone(), entry);
-        self.access_order.push(key);
-    }
-
-    pub fn clear(&mut self) {
-        self.entries.clear();
-        self.access_order.clear();
-    }
+pub fn speed_set(key: &str, result: SpeedTestResult) {
+    SPEED.insert(key.to_owned(), result);
 }
 
-impl Default for SpeedCache {
-    fn default() -> Self {
-        Self::new()
+pub fn speed_all() -> Vec<SpeedTestResult> {
+    SPEED.iter().map(|(_key, result)| result).collect()
+}
+
+pub fn speed_clear() {
+    SPEED.invalidate_all();
+    SPEED.run_pending_tasks();
+}
+
+pub async fn clear_all() {
+    clear().await;
+    speed_clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_file_names_are_stable_and_short() {
+        let long_url = format!("https://example.com/{}.m3u8", "a".repeat(600));
+        let path = file_for(&long_url);
+        let name = path.file_name().unwrap().to_str().unwrap();
+
+        assert_eq!(name.len(), 64 + 1 + DISK_EXTENSION.len());
+        assert_eq!(file_for(&long_url), path);
+        assert_ne!(file_for("https://example.com/other.m3u8"), path);
     }
-}
 
-static SPEED_CACHE: OnceLock<Mutex<SpeedCache>> = OnceLock::new();
-
-pub fn get_speed_cache() -> &'static Mutex<SpeedCache> {
-    SPEED_CACHE.get_or_init(|| Mutex::new(SpeedCache::new()))
-}
-
-pub fn get_all_speed_cached() -> Vec<SpeedTestResult> {
-    if let Ok(cache) = get_speed_cache().lock() {
-        cache.entries.values().map(|e| e.result.clone()).collect()
-    } else {
-        Vec::new()
+    fn entry(url: &str) -> CacheEntry {
+        CacheEntry::new(
+            url,
+            Bytes::from_static(b"x"),
+            "text/plain".to_owned(),
+            50,
+            100,
+        )
     }
-}
 
-pub fn get_speed_cached(key: &str) -> Option<SpeedTestResult> {
-    if let Ok(mut cache) = get_speed_cache().lock() {
-        if let Some(entry) = cache.get(key) {
-            return Some(entry.result.clone());
-        }
+    #[test]
+    fn reloaded_entries_keep_only_the_remaining_ttl() {
+        let fresh = entry("https://example.com/a").refreshed(110).unwrap();
+        assert_eq!(fresh.ttl_secs, 40);
+        assert_eq!(fresh.cached_at, 100);
+
+        assert!(entry("https://example.com/b").refreshed(150).is_none());
+        assert!(entry("https://example.com/c").refreshed(400).is_none());
     }
-    None
-}
 
-pub fn set_speed_cached(key: &str, result: SpeedTestResult) {
-    if let Ok(mut cache) = get_speed_cache().lock() {
-        cache.insert(key.to_string(), result);
+    #[test]
+    fn entries_round_trip_through_message_pack() {
+        let original = entry("https://example.com/round-trip");
+        let encoded = rmp_serde::to_vec(&original).unwrap();
+        let decoded: CacheEntry = rmp_serde::from_slice(&encoded).unwrap();
+
+        assert_eq!(decoded.url, original.url);
+        assert_eq!(decoded.data, original.data);
+        assert_eq!(decoded.ttl_secs, original.ttl_secs);
     }
-}
-
-pub fn clear_speed_cache() {
-    if let Ok(mut cache) = get_speed_cache().lock() {
-        cache.clear();
-    }
-}
-
-pub async fn clear_all_caches() {
-    clear_cache().await;
-    clear_speed_cache();
-}
-
-pub async fn fetch_url(url: &str, referer: Option<&str>) -> Result<(Vec<u8>, String), String> {
-    http::fetch_bytes_with_content_type(url, referer).await
 }

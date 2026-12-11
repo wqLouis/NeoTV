@@ -1,9 +1,26 @@
-use serde::{Deserialize, Serialize};
+//! Persistent user data: watch history, favourites and per-network speed-test
+//! caches.
+//!
+//! State lives behind `parking_lot::RwLock` guards (no poisoning, no allocation
+//! on the read path) and is written with write-then-rename so an interrupted
+//! write cannot truncate a user's data.
+
 use std::fs;
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+
+use log::{info, warn};
+use parking_lot::RwLock;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::cache::SpeedTestResult;
+
+/// Maximum number of history entries kept on disk.
+const HISTORY_LIMIT: usize = 100;
+/// Longest network id used as a file name, before sanitising.
+const NETWORK_ID_MAX_CHARS: usize = 64;
+/// Characters that are unsafe in a file name on some platform.
+const UNSAFE_FILE_CHARS: [char; 10] = ['/', '\\', ':', '*', '?', '"', '<', '>', '|', ' '];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryItem {
@@ -26,43 +43,89 @@ pub struct FavouriteItem {
     pub added_at: i64,
 }
 
-#[derive(Debug, Serialize, Deserialize, Default)]
-struct HistoryData {
-    items: Vec<HistoryItem>,
+/// On-disk envelope: `{ "items": [...] }`.
+#[derive(Debug, Serialize, Deserialize)]
+struct Document<T> {
+    items: Vec<T>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Default)]
-struct FavouritesData {
-    items: Vec<FavouriteItem>,
+/// Borrowed view of the same envelope, used when writing.
+#[derive(Debug, Serialize)]
+struct DocumentRef<'a, T> {
+    items: &'a [T],
+}
+
+fn read_document<T: DeserializeOwned>(path: &Path) -> Option<Vec<T>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) => {
+            warn!("Cannot read {}: {err}", path.display());
+            return None;
+        }
+    };
+
+    match serde_json::from_slice::<Document<T>>(&bytes) {
+        Ok(document) => Some(document.items),
+        Err(err) => {
+            warn!("Cannot parse {}: {err}", path.display());
+            None
+        }
+    }
+}
+
+fn write_document<T: Serialize>(path: &Path, items: &[T]) -> std::io::Result<()> {
+    let encoded =
+        serde_json::to_vec_pretty(&DocumentRef { items }).map_err(std::io::Error::other)?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, encoded)?;
+    fs::rename(&tmp, path)
+}
+
+/// Identity of a tracked title: `(id, source, episode)`.
+trait EntryKey {
+    fn key(&self) -> (&str, &str, Option<&str>);
+}
+
+impl EntryKey for HistoryItem {
+    fn key(&self) -> (&str, &str, Option<&str>) {
+        (&self.id, &self.source, self.episode.as_deref())
+    }
+}
+
+impl EntryKey for FavouriteItem {
+    fn key(&self) -> (&str, &str, Option<&str>) {
+        (&self.id, &self.source, self.episode.as_deref())
+    }
 }
 
 pub struct Storage {
-    history: Mutex<HistoryData>,
-    favourites: Mutex<FavouritesData>,
     data_dir: PathBuf,
+    history: RwLock<Vec<HistoryItem>>,
+    favourites: RwLock<Vec<FavouriteItem>>,
 }
 
 impl Storage {
     pub fn new(data_dir: PathBuf) -> Self {
-        if let Err(e) = fs::create_dir_all(&data_dir) {
-            eprintln!(
-                "[Storage] Failed to create data directory {:?}: {}",
-                data_dir, e
-            );
+        if let Err(err) = fs::create_dir_all(&data_dir) {
+            warn!("Cannot create {}: {err}", data_dir.display());
         }
 
-        let storage = Self {
-            history: Mutex::new(HistoryData::default()),
-            favourites: Mutex::new(FavouritesData::default()),
-            data_dir: data_dir.clone(),
-        };
+        let history = read_document(&data_dir.join("history.json")).unwrap_or_default();
+        let favourites = read_document(&data_dir.join("favourites.json")).unwrap_or_default();
 
-        storage.load_history();
-        storage.load_favourites();
+        info!(
+            "Loaded {} history items and {} favourites from {}",
+            history.len(),
+            favourites.len(),
+            data_dir.display()
+        );
 
-        eprintln!("[Storage] Storage initialized at {:?}", data_dir);
-
-        storage
+        Self {
+            data_dir,
+            history: RwLock::new(history),
+            favourites: RwLock::new(favourites),
+        }
     }
 
     fn history_path(&self) -> PathBuf {
@@ -73,277 +136,222 @@ impl Storage {
         self.data_dir.join("favourites.json")
     }
 
-    fn load_history(&self) {
-        let path = self.history_path();
-        if path.exists() {
-            match fs::read_to_string(&path) {
-                Ok(data) => match serde_json::from_str::<HistoryData>(&data) {
-                    Ok(history) => {
-                        *self.history.lock().unwrap() = history;
-                        eprintln!(
-                            "[Storage] Loaded {} history items",
-                            self.history.lock().unwrap().items.len()
-                        );
-                        return;
-                    }
-                    Err(e) => eprintln!("[Storage] Failed to parse history: {}", e),
-                },
-                Err(e) => eprintln!("[Storage] Failed to read history file: {}", e),
-            }
-            eprintln!("[Storage] Failed to load history, starting fresh");
-        }
-        *self.history.lock().unwrap() = HistoryData::default();
-    }
-
-    fn load_favourites(&self) {
-        let path = self.favourites_path();
-        if path.exists() {
-            match fs::read_to_string(&path) {
-                Ok(data) => match serde_json::from_str::<FavouritesData>(&data) {
-                    Ok(favourites) => {
-                        *self.favourites.lock().unwrap() = favourites;
-                        eprintln!(
-                            "[Storage] Loaded {} favourites",
-                            self.favourites.lock().unwrap().items.len()
-                        );
-                        return;
-                    }
-                    Err(e) => eprintln!("[Storage] Failed to parse favourites: {}", e),
-                },
-                Err(e) => eprintln!("[Storage] Failed to read favourites file: {}", e),
-            }
-            eprintln!("[Storage] Failed to load favourites, starting fresh");
-        }
-        *self.favourites.lock().unwrap() = FavouritesData::default();
-    }
-
-    fn save_history(&self) {
-        let history = self.history.lock().unwrap();
-        let items_count = history.items.len();
-        match serde_json::to_string_pretty(&*history) {
-            Ok(data) => {
-                let path = self.history_path();
-                match fs::write(&path, data) {
-                    Ok(_) => eprintln!("[Storage] Saved {} history items", items_count),
-                    Err(e) => eprintln!("[Storage] Failed to write history file {:?}: {}", path, e),
-                }
-            }
-            Err(e) => eprintln!("[Storage] Failed to serialize history: {}", e),
-        }
-    }
-
-    fn save_favourites(&self) {
-        let favourites = self.favourites.lock().unwrap();
-        let items_count = favourites.items.len();
-        match serde_json::to_string_pretty(&*favourites) {
-            Ok(data) => {
-                let path = self.favourites_path();
-                match fs::write(&path, data) {
-                    Ok(_) => eprintln!("[Storage] Saved {} favourites", items_count),
-                    Err(e) => eprintln!(
-                        "[Storage] Failed to write favourites file {:?}: {}",
-                        path, e
-                    ),
-                }
-            }
-            Err(e) => eprintln!("[Storage] Failed to serialize favourites: {}", e),
-        }
-    }
-
-    // History operations
     pub fn history_get_all(&self) -> Vec<HistoryItem> {
-        self.history.lock().unwrap().items.clone()
+        self.history.read().clone()
     }
 
     pub fn history_add(&self, item: HistoryItem) {
-        let mut history = self.history.lock().unwrap();
+        let mut history = self.history.write();
 
-        // Check if exists and update, otherwise add
         if let Some(existing) = history
-            .items
             .iter_mut()
-            .find(|h| h.id == item.id && h.source == item.source && h.episode == item.episode)
+            .find(|existing| existing.key() == item.key())
         {
             *existing = item;
         } else {
-            history.items.insert(0, item);
-            // Keep only last 100 items
-            history.items.truncate(100);
+            history.insert(0, item);
+            history.truncate(HISTORY_LIMIT);
         }
 
-        drop(history);
-        self.save_history();
+        save(&self.history_path(), &history);
     }
 
     pub fn history_remove(&self, id: &str, source: &str, episode: Option<&str>) {
-        let mut history = self.history.lock().unwrap();
-        history
-            .items
-            .retain(|h| !(h.id == id && h.source == source && h.episode.as_deref() == episode));
-        drop(history);
-        self.save_history();
+        let mut history = self.history.write();
+        history.retain(|item| item.key() != (id, source, episode));
+        save(&self.history_path(), &history);
     }
 
     pub fn history_clear(&self) {
-        *self.history.lock().unwrap() = HistoryData::default();
-        self.save_history();
+        let mut history = self.history.write();
+        history.clear();
+        save(&self.history_path(), &history);
     }
 
-    // Favourites operations
     pub fn favourites_get_all(&self) -> Vec<FavouriteItem> {
-        self.favourites.lock().unwrap().items.clone()
+        self.favourites.read().clone()
     }
 
+    /// Adds a favourite unless the same episode is already stored.
     pub fn favourites_add(&self, item: FavouriteItem) {
-        let mut favourites = self.favourites.lock().unwrap();
+        let mut favourites = self.favourites.write();
 
-        // Check if already exists
         if favourites
-            .items
             .iter()
-            .any(|f| f.id == item.id && f.source == item.source && f.episode == item.episode)
+            .any(|existing| existing.key() == item.key())
         {
-            return; // Already exists
+            return;
         }
 
-        favourites.items.insert(0, item);
-        drop(favourites);
-        self.save_favourites();
+        favourites.insert(0, item);
+        save(&self.favourites_path(), &favourites);
     }
 
     pub fn favourites_remove(&self, id: &str, source: &str, episode: Option<&str>) {
-        let mut favourites = self.favourites.lock().unwrap();
-        favourites
-            .items
-            .retain(|f| !(f.id == id && f.source == source && f.episode.as_deref() == episode));
-        drop(favourites);
-        self.save_favourites();
-    }
-
-    pub fn favourites_has(&self, id: &str, source: &str, episode: Option<&str>) -> bool {
-        let favourites = self.favourites.lock().unwrap();
-        favourites
-            .items
-            .iter()
-            .any(|f| f.id == id && f.source == source && f.episode.as_deref() == episode)
+        let mut favourites = self.favourites.write();
+        favourites.retain(|item| item.key() != (id, source, episode));
+        save(&self.favourites_path(), &favourites);
     }
 
     pub fn favourites_clear(&self) {
-        *self.favourites.lock().unwrap() = FavouritesData::default();
-        self.save_favourites();
+        let mut favourites = self.favourites.write();
+        favourites.clear();
+        save(&self.favourites_path(), &favourites);
     }
 }
 
+/// Persists `items`, logging instead of failing: losing a write is not fatal,
+/// and the caller has already committed the change in memory.
+fn save<T: Serialize>(path: &Path, items: &[T]) {
+    if let Err(err) = write_document(path, items) {
+        warn!("Cannot save {}: {err}", path.display());
+    }
+}
+
+/// Per-network speed-test results, stored as one JSON file per network.
 pub struct SpeedCacheStorage {
-    data_dir: PathBuf,
+    dir: PathBuf,
 }
 
 impl SpeedCacheStorage {
     pub fn new(data_dir: PathBuf) -> Self {
-        let speed_cache_dir = data_dir.join("speed_cache");
-        if let Err(e) = fs::create_dir_all(&speed_cache_dir) {
-            eprintln!(
-                "[SpeedCacheStorage] Failed to create speed cache directory {:?}: {}",
-                speed_cache_dir, e
-            );
+        let dir = data_dir.join("speed_cache");
+        if let Err(err) = fs::create_dir_all(&dir) {
+            warn!("Cannot create {}: {err}", dir.display());
         }
-        eprintln!("[SpeedCacheStorage] Initialized at {:?}", speed_cache_dir);
-        Self { data_dir }
-    }
-
-    fn speed_cache_dir(&self) -> PathBuf {
-        self.data_dir.join("speed_cache")
+        Self { dir }
     }
 
     fn cache_path(&self, network_id: &str) -> PathBuf {
-        let safe_name = network_id.replace(['/', '\\', ':', ' '], "_");
-        self.speed_cache_dir().join(format!("{}.json", safe_name))
+        let safe_name: String = network_id
+            .chars()
+            .take(NETWORK_ID_MAX_CHARS)
+            .map(|ch| {
+                if UNSAFE_FILE_CHARS.contains(&ch) {
+                    '_'
+                } else {
+                    ch
+                }
+            })
+            .collect();
+
+        self.dir.join(format!("{safe_name}.json"))
     }
 
     pub fn load(&self, network_id: &str) -> Vec<SpeedTestResult> {
-        let path = self.cache_path(network_id);
-        if !path.exists() {
-            return Vec::new();
-        }
-
-        match fs::read_to_string(&path) {
-            Ok(data) => match serde_json::from_str::<Vec<SpeedTestResult>>(&data) {
-                Ok(results) => {
-                    eprintln!(
-                        "[SpeedCacheStorage] Loaded {} speed results for network '{}'",
-                        results.len(),
-                        network_id
-                    );
-                    results
-                }
-                Err(e) => {
-                    eprintln!(
-                        "[SpeedCacheStorage] Failed to parse speed cache for '{}': {}",
-                        network_id, e
-                    );
-                    Vec::new()
-                }
-            },
-            Err(e) => {
-                eprintln!(
-                    "[SpeedCacheStorage] Failed to read speed cache for '{}': {}",
-                    network_id, e
+        match read_document(&self.cache_path(network_id)) {
+            Some(results) => {
+                info!(
+                    "Loaded {} speed results for network '{network_id}'",
+                    results.len()
                 );
-                Vec::new()
+                results
             }
+            None => Vec::new(),
         }
     }
 
     pub fn save(&self, network_id: &str, results: &[SpeedTestResult]) {
-        let path = self.cache_path(network_id);
-        let dir = self.speed_cache_dir();
-        if !dir.exists() {
-            if let Err(e) = fs::create_dir_all(&dir) {
-                eprintln!(
-                    "[SpeedCacheStorage] Failed to create speed cache dir: {}",
-                    e
-                );
-                return;
-            }
-        }
-
-        match serde_json::to_string_pretty(results) {
-            Ok(data) => match fs::write(&path, data) {
-                Ok(_) => eprintln!(
-                    "[SpeedCacheStorage] Saved {} speed results for network '{}'",
-                    results.len(),
-                    network_id
-                ),
-                Err(e) => eprintln!(
-                    "[SpeedCacheStorage] Failed to write speed cache for '{}': {}",
-                    network_id, e
-                ),
-            },
-            Err(e) => eprintln!(
-                "[SpeedCacheStorage] Failed to serialize speed results: {}",
-                e
-            ),
+        if let Err(err) = write_document(&self.cache_path(network_id), results) {
+            warn!("Cannot save speed results for '{network_id}': {err}");
         }
     }
 
     pub fn clear_all(&self) {
-        let dir = self.speed_cache_dir();
-        if !dir.exists() {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
             return;
-        }
+        };
 
-        match fs::read_dir(&dir) {
-            Ok(entries) => {
-                for entry in entries {
-                    if let Ok(entry) = entry {
-                        let _ = fs::remove_file(entry.path());
-                    }
-                }
-                eprintln!("[SpeedCacheStorage] Cleared all speed caches");
-            }
-            Err(e) => {
-                eprintln!("[SpeedCacheStorage] Failed to read speed cache dir: {}", e);
-            }
+        for entry in entries.flatten() {
+            let _ = fs::remove_file(entry.path());
         }
+        info!("Cleared all speed caches");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn storage() -> (tempfile::TempDir, Storage) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let storage = Storage::new(dir.path().to_path_buf());
+        (dir, storage)
+    }
+
+    fn history_item(id: &str, episode: Option<&str>) -> HistoryItem {
+        HistoryItem {
+            id: id.to_owned(),
+            title: format!("title-{id}"),
+            source: "src".to_owned(),
+            cover: None,
+            episode: episode.map(str::to_owned),
+            episode_index: None,
+        }
+    }
+
+    #[test]
+    fn history_is_deduplicated_and_persisted() {
+        let (dir, storage) = storage();
+        storage.history_add(history_item("a", Some("1")));
+        storage.history_add(history_item("b", None));
+        storage.history_add(history_item("a", Some("1")));
+
+        assert_eq!(storage.history_get_all().len(), 2);
+
+        let reloaded = Storage::new(dir.path().to_path_buf());
+        assert_eq!(reloaded.history_get_all().len(), 2);
+    }
+
+    #[test]
+    fn history_is_capped() {
+        let (_dir, storage) = storage();
+        for index in 0..(HISTORY_LIMIT + 20) {
+            storage.history_add(history_item(&format!("id-{index}"), None));
+        }
+        assert_eq!(storage.history_get_all().len(), HISTORY_LIMIT);
+    }
+
+    #[test]
+    fn favourites_are_unique_and_removable() {
+        let (_dir, storage) = storage();
+        let favourite = FavouriteItem {
+            id: "a".into(),
+            title: "t".into(),
+            source: "src".into(),
+            cover: None,
+            episode: Some("1".into()),
+            episode_index: Some(0),
+            added_at: 0,
+        };
+
+        storage.favourites_add(favourite.clone());
+        storage.favourites_add(favourite);
+        assert_eq!(storage.favourites_get_all().len(), 1);
+        assert_eq!(
+            storage.favourites_get_all()[0].key(),
+            ("a", "src", Some("1"))
+        );
+
+        storage.favourites_remove("a", "src", Some("1"));
+        assert!(storage.favourites_get_all().is_empty());
+    }
+
+    #[test]
+    fn network_ids_become_safe_file_names() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let speed = SpeedCacheStorage::new(dir.path().to_path_buf());
+        let name = speed
+            .cache_path("../weird\\:name?")
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+
+        assert!(!name.contains(['/', '\\', ':', '?']));
+        assert_eq!(
+            speed.cache_path("abc").extension(),
+            Some(std::ffi::OsStr::new("json"))
+        );
     }
 }
