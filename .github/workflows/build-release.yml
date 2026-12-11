@@ -279,7 +279,10 @@ jobs:
         run: bun run build
 
       - name: Build APK
-        run: bunx tauri android build --apk --target aarch64
+        shell: bash
+        run: |
+          set -o pipefail
+          bunx tauri android build --verbose --apk --target aarch64 2>&1 | tee -a build-android.log
 
       - name: Sign APK
         env:
@@ -312,6 +315,14 @@ jobs:
           rm -f release.keystore
           "$APKSIGNER" verify --print-certs "dist-android/NeoTV-${GITHUB_REF_NAME}.apk" | head -5
           ls -lh dist-android
+
+      - name: Upload Android build log
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: build-log-android
+          path: build-android.log
+          if-no-files-found: ignore
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v5
