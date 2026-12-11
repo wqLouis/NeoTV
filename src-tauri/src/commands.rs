@@ -6,7 +6,9 @@
 
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use bytes::Bytes;
-use tauri::{State, WebviewWindow};
+use tauri::State;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+use tauri::WebviewWindow;
 
 use crate::api::{self, HttpRequestOptions, HttpResponse};
 use crate::cache::{self, CacheStats, SpeedTestResult};
@@ -255,6 +257,7 @@ pub fn system_accent_color() -> Option<String> {
     platform_accent()
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn to_hex(r: u8, g: u8, b: u8) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }

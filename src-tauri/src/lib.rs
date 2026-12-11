@@ -5,6 +5,7 @@ mod cache;
 mod commands;
 mod config;
 mod error;
+#[cfg(target_os = "linux")]
 mod gst_check;
 mod http;
 mod m3u8;
