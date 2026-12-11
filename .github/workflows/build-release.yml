@@ -28,7 +28,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -56,8 +56,8 @@ jobs:
             rpm \
             file \
             desktop-file-utils
-          # linuxdeploy runs from an AppImage; the runtime is optional because we
-          # extract it below, but install it when the distro still ships it.
+          # linuxdeploy itself is an AppImage; the runtime is optional because we
+          # extract it instead of mounting it, so never fail the job over it.
           sudo apt-get install -y libfuse2 || sudo apt-get install -y libfuse2t64 || true
 
       - name: Setup Bun
@@ -68,13 +68,19 @@ jobs:
       - name: Install Bun dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build bundles
+      - name: Build binary
+        run: bunx tauri build --no-bundle --target x86_64-unknown-linux-gnu
+
+      - name: Bundle .deb
+        run: bunx tauri build --bundles deb --target x86_64-unknown-linux-gnu
+
+      - name: Bundle .rpm
+        run: bunx tauri build --bundles rpm --target x86_64-unknown-linux-gnu
+
+      - name: Bundle .AppImage
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
-          NO_STRIP: 1
-        run: |
-          bunx tauri build --target x86_64-unknown-linux-gnu \
-            --bundles deb,rpm,appimage
+        run: bunx tauri build --bundles appimage --target x86_64-unknown-linux-gnu
 
       - name: Collect artifacts
         run: |
@@ -85,9 +91,11 @@ jobs:
             \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) \
             -exec cp {} dist-linux/ \;
           ls -lh dist-linux
+          test -n "$(find dist-linux -name '*.deb')" || { echo '::error::no .deb produced'; exit 1; }
+          test -n "$(find dist-linux -name '*.AppImage')" || { echo '::error::no .AppImage produced'; exit 1; }
 
       - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: NeoTV-linux
           path: dist-linux/*
@@ -104,7 +112,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -132,16 +140,15 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-win | Out-Null
-          Copy-Item src-tauri/target/x86_64-pc-windows-msvc/release/*.exe dist-win/ -ErrorAction SilentlyContinue
-          Copy-Item src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe dist-win/ -ErrorAction SilentlyContinue
-          Copy-Item src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi dist-win/ -ErrorAction SilentlyContinue
+          $release = 'src-tauri/target/x86_64-pc-windows-msvc/release'
+          Copy-Item "$release/*.exe" dist-win/ -ErrorAction SilentlyContinue
+          Copy-Item "$release/bundle/nsis/*.exe" dist-win/ -ErrorAction SilentlyContinue
+          Copy-Item "$release/bundle/msi/*.msi" dist-win/ -ErrorAction SilentlyContinue
           Get-ChildItem dist-win | Format-Table Name, Length
-          if (-not (Get-ChildItem dist-win)) {
-            throw "No Windows bundles were produced"
-          }
+          if (-not (Get-ChildItem dist-win)) { throw 'No Windows bundles were produced' }
 
       - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: NeoTV-windows
           path: dist-win/*
@@ -149,27 +156,27 @@ jobs:
           compression-level: 0
 
   ###########################################################################
-  # Android — signed APK (arm64-v8a), the tablet target
+  # Android — APK (arm64-v8a), the tablet target
   ###########################################################################
   build-android:
     name: 'Android (arm64)'
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     timeout-minutes: 60
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install Rust targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android
 
       - name: Cache Rust
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          key: android
+          key: android-arm64
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -177,19 +184,31 @@ jobs:
           bun-version: latest
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK + NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install NDK
+      # The ubuntu images already ship the Android SDK and NDK; only fill in the
+      # gaps so a runner image refresh can never break the build.
+      - name: Resolve Android SDK + NDK
         run: |
-          sdkmanager --install "ndk;27.0.12077973" "platforms;android-34" "build-tools;34.0.0"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDK="${SDK:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+
+          NDK=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "$NDK" ]; then
+            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.0.12077973"
+            NDK="$SDK/ndk/27.0.12077973"
+          fi
+          echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "Using NDK: $NDK"
+          java -version
 
       - name: Install Bun dependencies
         run: bun install --frozen-lockfile
@@ -202,7 +221,7 @@ jobs:
       - name: Apply NeoTV Android sources
         run: |
           APP=src-tauri/gen/android/app
-          # Kotlin sources (MainActivity hooks, WifiInfo, application class).
+          # Kotlin sources (activity hooks, application class, wifi info).
           cp -f src-tauri/mobile/android/app/src/main/java/com/neotv/app/*.kt \
                 "$APP/src/main/java/com/neotv/app/"
           # Manifest (leanback + wifi permissions) and themes.
@@ -227,22 +246,19 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           mkdir -p dist-android
-          UNSIGNED=$(find src-tauri/gen/android/app/build/outputs/apk -name '*-release-unsigned.apk' | head -1)
+          UNSIGNED=$(find src-tauri/gen/android/app/build/outputs/apk -name '*release*.apk' | head -1)
           if [ -z "$UNSIGNED" ]; then
-            UNSIGNED=$(find src-tauri/gen/android/app/build/outputs/apk -name '*release*.apk' | head -1)
-          fi
-          if [ -z "$UNSIGNED" ]; then
-            echo "No APK produced"; exit 1
+            echo "::error::No APK was produced"; exit 1
           fi
 
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::warning::No signing secrets — shipping the unsigned APK."
+            echo "::warning::No signing secrets configured — attaching the unsigned APK."
             cp "$UNSIGNED" "dist-android/NeoTV-${GITHUB_REF_NAME}-unsigned.apk"
             exit 0
           fi
 
           echo "$KEYSTORE_BASE64" | base64 --decode > release.keystore
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort | tail -1)
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
           "$APKSIGNER" sign \
             --ks release.keystore \
             --ks-key-alias "${KEY_ALIAS:-libretv-key}" \
@@ -255,7 +271,7 @@ jobs:
           ls -lh dist-android
 
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: NeoTV-android
           path: dist-android/*.apk
@@ -263,17 +279,19 @@ jobs:
           compression-level: 0
 
   ###########################################################################
-  # Release — attach everything to the GitHub release for the pushed tag
+  # Release — attach everything to the GitHub release for the pushed tag.
+  # Manual runs build only, so the pipeline can be tested without publishing.
   ###########################################################################
   release:
     name: 'Publish release'
+    if: startsWith(github.ref, 'refs/tags/')
     needs: [build-linux, build-windows, build-android]
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
     steps:
       - name: Download artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v5
         with:
           path: artifacts
           merge-multiple: true
