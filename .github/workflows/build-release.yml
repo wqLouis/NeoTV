@@ -68,19 +68,33 @@ jobs:
       - name: Install Bun dependencies
         run: bun install --frozen-lockfile
 
+      # Every step tees into build-linux.log, which is uploaded when anything
+      # fails so the run can be diagnosed from the artifacts alone.
       - name: Build binary
-        run: bunx tauri build --no-bundle --target x86_64-unknown-linux-gnu
+        shell: bash
+        run: |
+          set -o pipefail
+          bunx tauri build --verbose --no-bundle --target x86_64-unknown-linux-gnu 2>&1 | tee -a build-linux.log
 
       - name: Bundle .deb
-        run: bunx tauri build --bundles deb --target x86_64-unknown-linux-gnu
+        shell: bash
+        run: |
+          set -o pipefail
+          bunx tauri build --verbose --bundles deb --target x86_64-unknown-linux-gnu 2>&1 | tee -a build-linux.log
 
       - name: Bundle .rpm
-        run: bunx tauri build --bundles rpm --target x86_64-unknown-linux-gnu
+        shell: bash
+        run: |
+          set -o pipefail
+          bunx tauri build --verbose --bundles rpm --target x86_64-unknown-linux-gnu 2>&1 | tee -a build-linux.log
 
       - name: Bundle .AppImage
+        shell: bash
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
-        run: bunx tauri build --bundles appimage --target x86_64-unknown-linux-gnu
+        run: |
+          set -o pipefail
+          bunx tauri build --verbose --bundles appimage --target x86_64-unknown-linux-gnu 2>&1 | tee -a build-linux.log
 
       - name: Collect artifacts
         run: |
@@ -93,6 +107,14 @@ jobs:
           ls -lh dist-linux
           test -n "$(find dist-linux -name '*.deb')" || { echo '::error::no .deb produced'; exit 1; }
           test -n "$(find dist-linux -name '*.AppImage')" || { echo '::error::no .AppImage produced'; exit 1; }
+
+      - name: Upload Linux build log
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: build-log-linux
+          path: build-linux.log
+          if-no-files-found: ignore
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v5
@@ -134,7 +156,11 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Build installers
-        run: bunx tauri build --target x86_64-pc-windows-msvc --bundles nsis,msi
+        shell: pwsh
+        run: |
+          bunx tauri build --verbose --target x86_64-pc-windows-msvc --bundles nsis,msi 2>&1 |
+            Tee-Object -FilePath build-windows.log -Append
+          exit $LASTEXITCODE
 
       - name: Collect artifacts
         shell: pwsh
@@ -146,6 +172,14 @@ jobs:
           Copy-Item "$release/bundle/msi/*.msi" dist-win/ -ErrorAction SilentlyContinue
           Get-ChildItem dist-win | Format-Table Name, Length
           if (-not (Get-ChildItem dist-win)) { throw 'No Windows bundles were produced' }
+
+      - name: Upload Windows build log
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: build-log-windows
+          path: build-windows.log
+          if-no-files-found: ignore
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v5
