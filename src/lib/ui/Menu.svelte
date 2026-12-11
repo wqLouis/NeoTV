@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { Check } from 'phosphor-svelte';
+	import { getUiScale } from '#lib/utils/ui-scale';
 	import type { MenuItem } from './menu-types';
 
 	let {
@@ -38,14 +39,21 @@
 		const width = el.offsetWidth;
 		const height = el.offsetHeight;
 		const margin = 8;
-		let left = x;
-		let top = y;
+		/* Anchor coordinates arrive in visual px; popover left/top is layout px. */
+		const scale = getUiScale();
+		const viewportW = window.innerWidth / scale;
+		const viewportH = window.innerHeight / scale;
+		const anchorX = x / scale;
+		const anchorY = y / scale;
+		const anchorTop = (flipY ?? y) / scale;
+		let left = anchorX;
+		let top = anchorY;
 		/* x is the anchor's right edge, so a menu that would overflow flips left. */
-		if (left + width > window.innerWidth - margin) left = x - width;
-		flipped = top + height > window.innerHeight - margin;
-		if (flipped) top = (flipY ?? y) - height - 6;
-		el.style.left = `${Math.max(margin, Math.min(left, window.innerWidth - width - margin))}px`;
-		el.style.top = `${Math.max(margin, Math.min(top, window.innerHeight - height - margin))}px`;
+		if (left + width > viewportW - margin) left = anchorX - width;
+		flipped = top + height > viewportH - margin;
+		if (flipped) top = anchorTop - height - 6;
+		el.style.left = `${Math.max(margin, Math.min(left, viewportW - width - margin))}px`;
+		el.style.top = `${Math.max(margin, Math.min(top, viewportH - height - margin))}px`;
 		el.style.transformOrigin = `${flipped ? 'bottom' : 'top'} right`;
 	}
 

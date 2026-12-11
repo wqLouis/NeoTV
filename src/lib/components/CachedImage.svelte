@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { fetchImage } from '#lib/cache';
+	import { FilmSlate } from 'phosphor-svelte';
 	import { onMount } from 'svelte';
 
 	interface Props {
@@ -13,14 +14,12 @@
 		priority?: boolean;
 	}
 
-	const FALLBACK_IMAGE =
-		"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 450'%3E%3Crect width='300' height='450' fill='%23e5e5e5'/%3E%3Ctext x='150' y='232' text-anchor='middle' font-family='sans-serif' font-size='20' fill='%23737373'%3E%E6%97%A0%E5%B0%81%E9%9D%A2%3C/text%3E%3C/svg%3E";
-
 	let {
 		src,
 		alt,
 		class: className = '',
-		fallback = FALLBACK_IMAGE,
+		/** Optional replacement image; otherwise a themed placeholder is drawn. */
+		fallback = '',
 		referer,
 		aspectRatio = '',
 		lazy = true,
@@ -112,9 +111,27 @@
 			class="absolute inset-0 animate-pulse bg-fill motion-reduce:animate-none"
 			aria-hidden="true"
 		></div>
+	{:else if fallback && (error || !cachedSrc)}
+		<img
+			src={fallback}
+			{alt}
+			decoding="async"
+			draggable="false"
+			class="image-in absolute inset-0 h-full w-full object-cover"
+			onerror={handleImageError}
+		/>
+	{:else if error || !cachedSrc}
+		<!-- A missing cover should read as an empty slot, not a white box. -->
+		<div
+			class="absolute inset-0 grid place-items-center bg-fill-2 text-label-4"
+			role="presentation"
+		>
+			<FilmSlate size={22} weight="light" aria-hidden="true" />
+			<span class="sr-only">{alt}</span>
+		</div>
 	{:else}
 		<img
-			src={error || !cachedSrc ? fallback : cachedSrc}
+			src={cachedSrc}
 			{alt}
 			loading={lazy ? 'lazy' : 'eager'}
 			fetchpriority={priority ? 'high' : 'auto'}

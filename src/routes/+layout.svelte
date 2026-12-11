@@ -94,6 +94,9 @@
 		scrubX = null;
 		scrubIndex = null;
 		scrubbing = false;
+		/* Measurements are visual px; discard them so the pill falls back to
+		   its percentage position instead of a stale, zoom-scaled offset. */
+		slotWidth = 0;
 	}
 
 	/*
@@ -140,7 +143,10 @@
 			if (event.pointerId !== pointerId) return;
 			const moved = active;
 			reset();
-			if (!moved) return;
+			if (!moved) {
+				endScrub();
+				return;
+			}
 			suppressTabClick = true;
 			setTimeout(() => (suppressTabClick = false), 160);
 			const target = scrubIndex;
@@ -202,6 +208,20 @@
 	let sidebarOpen = $state(true);
 
 	const isPlayer = $derived(page.url.pathname.startsWith('/player'));
+
+	/* Sibling destinations: swapping between them is a tab change, not a
+	   page-to-page journey; a snapshot cross-fade makes the content jiggle
+	   because the old and new panels have different heights. */
+	const primaryRoutes = new Set([
+		'/',
+		'/browse',
+		'/search',
+		'/library',
+		'/settings',
+		'/favourites',
+		'/history'
+	]);
+	const onBrowse = $derived(page.url.pathname === '/browse');
 
 	const sections = [
 		{
@@ -346,6 +366,15 @@
 		/* Tab changes on one route (片库 收藏 ⇄ 历史) swap a list, not a page:
 		   a full content cross-fade reads as a navigation that did not happen. */
 		if (sameSurfaceNavigation) return;
+		const fromPath = navigation.from?.url.pathname;
+		const toPath = navigation.to?.url.pathname;
+		if (fromPath && toPath && primaryRoutes.has(fromPath) && primaryRoutes.has(toPath)) return;
+		/* Compact windows keep the live bottom tab bar, and touch tablets keep
+		   the side rail, floating above the content. A content snapshot would
+		   paint over either (and the tab pill is zoom-scaled), so cross-fade
+		   with WAAPI instead of taking the chrome out of the live tree. */
+		if (matchMedia('(max-width: 47.99rem)').matches || matchMedia('(pointer: coarse)').matches)
+			return;
 		if (typeof document.startViewTransition !== 'function') return;
 		if (document.documentElement.dataset.perf === 'low') return;
 		if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -440,11 +469,11 @@
 </a>
 
 {#if isPlayer}
-	<main id="main-content" class="h-dvh bg-black">
+	<main id="main-content" class="h-[var(--app-h)] bg-black">
 		{@render children()}
 	</main>
 {:else}
-	<div class="flex h-dvh gap-2 overflow-hidden bg-bg">
+	<div class="flex h-[var(--app-h)] gap-2 overflow-hidden bg-bg">
 		<!-- Sidebar: window material with the traffic lights. -->
 		<aside
 			class="material-sidebar relative z-40 m-2 mr-0 flex shrink-0 flex-col overflow-hidden rounded-[18px] transition-[width,margin,opacity] duration-(--dur-3) ease-(--ease-standard)"
@@ -690,7 +719,9 @@
 			</main>
 
 			<div
-				class="edge-fade edge-fade-b inset-x-0 bottom-0 h-16"
+				class="edge-fade edge-fade-b inset-x-0 bottom-0 h-24 {onBrowse && !rail && !sidebar
+					? 'edge-fade-deep'
+					: ''}"
 				style="--edge-color: var(--bg)"
 				data-visible={moreBelow && !isPlayer}
 				aria-hidden="true"
@@ -717,7 +748,7 @@
 					: 'transition-transform duration-(--dur-4) ease-(--ease-spring)'}"
 				style="width: calc((100% - 0.75rem) / {compactTabs.length}); transform: translateX({pillX !==
 				null
-					? `${pillX}px`
+					? `calc(${pillX}px / var(--ui-scale, 1))`
 					: `${pillIndex * 100}%`});"
 			></span>
 			{#each compactTabs as tab, index (tab.path)}

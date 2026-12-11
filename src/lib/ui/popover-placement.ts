@@ -1,3 +1,5 @@
+import { getUiScale } from '#lib/utils/ui-scale';
+
 export interface PlacementOptions {
 	/** Preferred left edge, in viewport px. */
 	x: number;
@@ -14,6 +16,8 @@ export interface PlacementOptions {
  * Place a top-layer popup under its trigger, flipping above when it would leave
  * the viewport and clamping horizontally. Uses layout size (offsetWidth/Height)
  * so the entry animation's scale never skews the measurement.
+ *
+ * All coordinates are layout px: callers divide visual rects by `getUiScale()`.
  */
 export function placePopup(
 	el: HTMLElement,
@@ -24,8 +28,9 @@ export function placePopup(
 
 	const width = el.offsetWidth;
 	const height = el.offsetHeight;
-	const viewportW = window.innerWidth;
-	const viewportH = window.innerHeight;
+	const scale = getUiScale();
+	const viewportW = window.innerWidth / scale;
+	const viewportH = window.innerHeight / scale;
 
 	const flipped = y + height > viewportH - margin && flipY !== undefined;
 	const top = flipped ? flipY - height - gap : y;

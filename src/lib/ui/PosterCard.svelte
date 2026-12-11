@@ -23,16 +23,21 @@
 		genre?: string;
 		/** Fallback caption when no year/genre is known. */
 		meta?: string;
-		/** Second caption line, e.g. "导演 文牧野". */
+		/** Extra caption, e.g. "导演 文牧野"; joins the meta line. */
 		sub?: string;
 		onclick?: () => void;
 		contextItems?: MenuItem[];
 		class?: string;
 	} = $props();
 
-	const caption = $derived([year, genre].filter((part) => part.length > 0).join(' · ') || meta);
+	/* One caption line: whatever the poster cannot say by itself. */
+	const caption = $derived(
+		[[year, genre].filter((part) => part.length > 0).join(' · ') || meta, sub]
+			.filter((part) => part.length > 0)
+			.join(' · ')
+	);
 	const label = $derived(
-		[title, rating && `豆瓣 ${rating} 分`, caption, sub].filter(Boolean).join('，')
+		[title, rating && `豆瓣 ${rating} 分`, caption].filter(Boolean).join('，')
 	);
 
 	let menuOpen = $state(false);
@@ -56,8 +61,9 @@
 	aria-label={label}
 	aria-haspopup={contextItems.length > 0 ? 'menu' : undefined}
 >
+	<!-- Borderless: the artwork is the card, no ring, no resting shadow. -->
 	<div
-		class="relative aspect-2/3 w-full overflow-hidden rounded-[12px] bg-fill shadow-card transition-[translate,box-shadow] duration-(--dur-2) ease-(--ease-standard) group-focus-visible/card:outline-2 group-focus-visible/card:outline-offset-2 group-focus-visible/card:outline-accent [@media(hover:hover)]:group-hover/card:-translate-y-0.5 [@media(hover:hover)]:group-hover/card:shadow-float"
+		class="relative aspect-2/3 w-full overflow-hidden rounded-[12px] transition-[translate,box-shadow] duration-(--dur-2) ease-(--ease-standard) group-focus-visible/card:outline-2 group-focus-visible/card:outline-offset-2 group-focus-visible/card:outline-accent [@media(hover:hover)]:group-hover/card:-translate-y-0.5 [@media(hover:hover)]:group-hover/card:shadow-float"
 	>
 		<CachedImage
 			src={art}
@@ -65,23 +71,20 @@
 			referer="https://movie.douban.com/"
 			class="size-full object-cover"
 		/>
-		<span aria-hidden="true" class="absolute inset-0 rounded-[12px] ring-1 ring-white/8 ring-inset"
-		></span>
 		{#if rating}
 			<span
-				class="tnum absolute top-1.5 right-1.5 rounded-[6px] bg-black/55 px-1.5 py-0.5 text-[11px] leading-none font-semibold text-white backdrop-blur-[6px]"
+				class="tnum absolute top-1.5 right-1.5 rounded-[6px] bg-black/50 px-1.5 py-[3px] text-[11px] leading-none font-semibold text-white/92 backdrop-blur-[6px]"
 			>
 				{rating}
 			</span>
 		{/if}
 	</div>
 	<div class="min-w-0 px-px">
-		<p class="truncate text-[12.5px] leading-[1.3] font-medium text-label">{title}</p>
+		<p class="truncate text-[13px] leading-[1.35] font-medium tracking-[-0.005em] text-label">
+			{title}
+		</p>
 		{#if caption}
-			<p class="mt-0.5 truncate text-[11px] leading-[1.3] text-label-2">{caption}</p>
-		{/if}
-		{#if sub}
-			<p class="truncate text-[10.5px] leading-[1.35] text-label-3">{sub}</p>
+			<p class="mt-[3px] truncate text-[11px] leading-[1.35] text-label-3">{caption}</p>
 		{/if}
 	</div>
 </button>

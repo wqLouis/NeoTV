@@ -70,6 +70,7 @@
 	let lastTags: string[] = [];
 	let lastSheetHeight = 0;
 	let sourceFade = $state({ start: false, end: false });
+	let detailFade = $state({ start: false, end: false });
 
 	async function getNetworkId(): Promise<string> {
 		try {
@@ -372,19 +373,18 @@
 	closedby="any"
 	aria-label={item ? `${item.title} 播放源` : '播放源'}
 	onclose={handleClose}
-	class="m-auto max-h-[min(44rem,calc(100dvh-2rem))] w-[calc(100%-1.5rem)] max-w-[min(56rem,calc(100vw-3rem))] max-lg:m-0 max-lg:h-dvh max-lg:max-h-none max-lg:w-screen max-lg:max-w-none"
+	class="m-auto max-h-[min(44rem,calc(var(--app-h)-2rem))] w-[calc(100%-1.5rem)] max-w-[min(56rem,calc(var(--app-w)-3rem))] max-lg:m-0 max-lg:h-[var(--app-h)] max-lg:max-h-none max-lg:w-[var(--app-w)] max-lg:max-w-none"
 >
 	{#if item}
 		<div
 			bind:this={sheetEl}
-			class="flex max-h-[min(44rem,calc(100dvh-3rem))] flex-col overflow-hidden rounded-[18px] border border-sep/80 bg-elev text-label shadow-float max-lg:h-full max-lg:max-h-none max-lg:rounded-none max-lg:border-0"
+			class="flex max-h-[min(44rem,calc(var(--app-h)-3rem))] flex-col overflow-hidden rounded-[18px] border border-sep/80 bg-elev text-label shadow-float max-lg:h-full max-lg:max-h-none max-lg:rounded-none max-lg:border-0"
 		>
 			<header
 				class="flex items-center gap-3 border-b border-sep/60 px-5 py-3 max-lg:pt-[max(0.75rem,env(safe-area-inset-top))]"
 			>
 				<div class="min-w-0 flex-1">
-					<h2 class="truncate text-headline text-label">{item.title}</h2>
-					<p class="mt-0.5 text-caption text-label-2">
+					<p class="truncate text-caption text-label-2">
 						{loading
 							? '正在比对片源…'
 							: `${groupedResults.length} 条线路 · ${responded}/${requested} 个片源已响应`}
@@ -412,31 +412,45 @@
 			<div
 				class="scrollbar-hide flex min-h-0 flex-1 flex-col max-md:block max-md:overflow-y-auto max-md:overscroll-contain md:flex-row"
 			>
-				<!-- Detail column -->
-				<div
-					class="min-w-0 shrink-0 border-sep/60 px-5 py-5 max-md:overflow-visible md:w-[19rem] md:overflow-y-auto md:border-r"
-				>
-					<div class="flex gap-4 md:flex-col md:items-start">
-						<div class="w-24 shrink-0 overflow-hidden rounded-tile shadow-card md:w-[9.5rem]">
-							<CachedImage
-								src={item.cover_url || item.cover}
-								alt={item.title}
-								class="aspect-2/3 w-full object-cover"
-								referer="https://movie.douban.com/"
-								lazy={false}
-							/>
+				<!-- Detail column: the poster is the card, the copy sits on its fade. -->
+				<div class="relative min-w-0 shrink-0 border-sep/60 md:w-[19rem] md:border-r">
+					<div
+						class="custom-scroll h-full min-h-0 overflow-y-auto overscroll-contain max-md:h-auto max-md:overflow-visible"
+						use:scrollEdge={{ onchange: (state) => (detailFade = state) }}
+					>
+						<div class="relative">
+							<div class="aspect-2/3 max-h-[62vh] w-full overflow-hidden bg-fill-2 md:max-h-none">
+								<CachedImage
+									src={item.cover_url || item.cover}
+									alt={item.title}
+									class="size-full object-cover"
+									referer="https://movie.douban.com/"
+									lazy={false}
+								/>
+							</div>
+							<span class="poster-scrim" aria-hidden="true"></span>
+							<span class="poster-blur" aria-hidden="true"></span>
+
+							<div class="absolute inset-x-0 bottom-0 z-1 px-5 pb-4">
+								{#if score}
+									<p class="text-caption font-semibold text-white/80">
+										豆瓣 <span class="tnum text-white">{score}</span>
+									</p>
+								{/if}
+								<h2
+									class="mt-1 text-[1.5rem] leading-[1.1] font-bold tracking-[-0.02em] text-balance text-white"
+								>
+									{item.title}
+								</h2>
+								{#if meta}
+									<p class="mt-1.5 text-caption leading-snug text-white/75">{meta}</p>
+								{/if}
+							</div>
 						</div>
-						<div class="min-w-0 md:w-full">
-							{#if score}
-								<p class="text-footnote font-semibold text-accent-text">
-									豆瓣 <span class="tnum">{score}</span>
-								</p>
-							{/if}
-							{#if meta}
-								<p class="mt-1 text-subhead text-label-2">{meta}</p>
-							{/if}
+
+						<div class="px-5 py-5">
 							{#if directors.length > 0}
-								<p class="mt-2 line-clamp-2 text-caption text-label-2">
+								<p class="line-clamp-2 text-caption text-label-2">
 									导演 {directors.join(' / ')}
 								</p>
 							{/if}
@@ -445,46 +459,60 @@
 									主演 {cast.slice(0, 3).join(' / ')}
 								</p>
 							{/if}
+
+							{#if selectedDescription}
+								<section class="mt-4">
+									<h3 class="mb-1.5 text-caption font-medium text-label-3">简介</h3>
+									<p
+										class="text-caption leading-relaxed whitespace-pre-line text-label-2 {descriptionOpen
+											? ''
+											: 'line-clamp-6'}"
+									>
+										{selectedDescription}
+									</p>
+									{#if !descriptionOpen && selectedDescription.length > 180}
+										<button
+											type="button"
+											onclick={() => (descriptionOpen = true)}
+											class="press mt-1 text-caption font-medium text-accent-text"
+										>
+											展开
+										</button>
+									{/if}
+								</section>
+							{/if}
+
+							{#if abstract?.quote}
+								<section class="mt-4">
+									<h3 class="mb-1.5 text-caption font-medium text-label-3">豆瓣短评</h3>
+									<blockquote
+										class="rounded-tile bg-fill/60 p-3 text-caption leading-relaxed text-label-2"
+									>
+										{abstract.quote.content}
+										{#if abstract.quote.author}
+											<footer class="mt-1 text-caption-2 text-label-3">
+												— {abstract.quote.author}
+											</footer>
+										{/if}
+									</blockquote>
+								</section>
+							{/if}
 						</div>
 					</div>
 
-					{#if selectedDescription}
-						<section class="mt-4 md:mt-5">
-							<h3 class="mb-1.5 text-caption font-medium text-label-3">简介</h3>
-							<p
-								class="text-caption leading-relaxed whitespace-pre-line text-label-2 {descriptionOpen
-									? ''
-									: 'line-clamp-6'}"
-							>
-								{selectedDescription}
-							</p>
-							{#if !descriptionOpen && selectedDescription.length > 180}
-								<button
-									type="button"
-									onclick={() => (descriptionOpen = true)}
-									class="press mt-1 text-caption font-medium text-accent-text"
-								>
-									展开
-								</button>
-							{/if}
-						</section>
-					{/if}
-
-					{#if abstract?.quote}
-						<section class="mt-4 md:mt-5">
-							<h3 class="mb-1.5 text-caption font-medium text-label-3">豆瓣短评</h3>
-							<blockquote
-								class="rounded-tile bg-fill/60 p-3 text-caption leading-relaxed text-label-2"
-							>
-								{abstract.quote.content}
-								{#if abstract.quote.author}
-									<footer class="mt-1 text-caption-2 text-label-3">
-										— {abstract.quote.author}
-									</footer>
-								{/if}
-							</blockquote>
-						</section>
-					{/if}
+					<!-- Same scroll edge as the line list: the copy dissolves instead of cutting. -->
+					<div
+						class="edge-fade edge-fade-t top-0"
+						style="--edge-color: var(--bg-elev)"
+						data-visible={detailFade.start}
+						aria-hidden="true"
+					></div>
+					<div
+						class="edge-fade edge-fade-b bottom-0"
+						style="--edge-color: var(--bg-elev)"
+						data-visible={detailFade.end}
+						aria-hidden="true"
+					></div>
 				</div>
 
 				<!-- Source column -->

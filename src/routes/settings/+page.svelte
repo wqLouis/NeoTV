@@ -17,6 +17,7 @@
 	import { TrashSimple } from 'phosphor-svelte';
 	import { toast } from 'svelte-sonner';
 	import { applyWindowDecorations } from '#lib/utils/window-chrome';
+	import { UI_SCALE_OPTIONS } from '#lib/utils/ui-scale';
 
 	/* Only desktop windows own a title bar; Android/iOS have no decorations. */
 	let canUseSystemDecorations = $state(false);
@@ -133,6 +134,17 @@
 					onchange={(value) => themeStore.setTheme(value)}
 					size="sm"
 					label="主题"
+				/>
+			{/snippet}
+		</SettingsRow>
+		<SettingsRow label="界面缩放" description="按比例放大文字、控件与间距，适合平板与远距离观看">
+			{#snippet trailing()}
+				<Select
+					value={settingsStore.uiScale}
+					options={UI_SCALE_OPTIONS}
+					onchange={(value) => settingsStore.setUiScale(value)}
+					label="界面缩放"
+					size="sm"
 				/>
 			{/snippet}
 		</SettingsRow>

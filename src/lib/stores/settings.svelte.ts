@@ -1,5 +1,6 @@
 import { browser } from '$app/env';
 import type { ApiSite } from '#lib/api/constants';
+import { applyUiScale, clampUiScale, UI_SCALE_DEFAULT } from '#lib/utils/ui-scale';
 
 export type EffectsProfile = 'auto' | 'on' | 'off';
 
@@ -16,6 +17,7 @@ export interface Settings {
 	followSystemAccent: boolean;
 	reduceEffects: EffectsProfile;
 	useSystemDecorations: boolean;
+	uiScale: number;
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -30,7 +32,8 @@ const DEFAULT_SETTINGS: Settings = {
 	preloaderWorkerCount: 6,
 	followSystemAccent: false,
 	reduceEffects: 'auto',
-	useSystemDecorations: false
+	useSystemDecorations: false,
+	uiScale: UI_SCALE_DEFAULT
 };
 
 export const WEBKITGTK_LINUX =
@@ -49,6 +52,10 @@ export function applyEffectsProfile(value: EffectsProfile) {
 
 function createSettingsStore() {
 	let settings = $state<Settings>(loadSettings());
+
+	/* The inline app.html script applies this before paint; re-apply here so
+	   an imported or reset value always reaches the document. */
+	applyUiScale(settings.uiScale);
 
 	function loadSettings(): Settings {
 		if (!browser) return DEFAULT_SETTINGS;
@@ -81,6 +88,15 @@ function createSettingsStore() {
 		},
 		get useSystemDecorations() {
 			return settings.useSystemDecorations;
+		},
+		get uiScale() {
+			return settings.uiScale;
+		},
+		setUiScale(value: number) {
+			const next = clampUiScale(value);
+			settings.uiScale = next;
+			save();
+			applyUiScale(next);
 		},
 		setUseSystemDecorations(enabled: boolean) {
 			settings.useSystemDecorations = enabled;
@@ -180,7 +196,8 @@ function createSettingsStore() {
 					preloaderWorkerCount: settings.preloaderWorkerCount,
 					followSystemAccent: settings.followSystemAccent,
 					reduceEffects: settings.reduceEffects,
-					useSystemDecorations: settings.useSystemDecorations
+					useSystemDecorations: settings.useSystemDecorations,
+					uiScale: settings.uiScale
 				},
 				null,
 				2
@@ -190,7 +207,9 @@ function createSettingsStore() {
 			try {
 				const imported = JSON.parse(jsonStr);
 				settings = { ...DEFAULT_SETTINGS, ...imported };
+				settings.uiScale = clampUiScale(Number(settings.uiScale));
 				save();
+				applyUiScale(settings.uiScale);
 				return true;
 			} catch {
 				return false;
@@ -199,6 +218,7 @@ function createSettingsStore() {
 		reset() {
 			settings = { ...DEFAULT_SETTINGS };
 			save();
+			applyUiScale(settings.uiScale);
 		}
 	};
 }

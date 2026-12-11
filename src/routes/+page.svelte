@@ -306,20 +306,46 @@
 	{/if}
 
 	{#if loading && hot.length === 0}
-		<div class="space-y-7" aria-busy="true" aria-label="正在载入推荐">
-			{#each ['a', 'b'] as row (row)}
-				<div>
-					<div class="skeleton mb-2 h-4 w-24 rounded-full"></div>
-					<div class="flex gap-3 overflow-hidden">
-						{#each ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] as key (key)}
-							<div class="w-[7.75rem] shrink-0">
-								<div class="skeleton aspect-2/3 w-full rounded-[6px]"></div>
-								<div class="skeleton mt-1.5 h-2.5 w-3/4 rounded-full"></div>
-							</div>
-						{/each}
+		<!-- The skeleton has to have the shape the page is about to take: hero,
+		     then shelves of the same card size and caption heights. -->
+		<div class="animate-fade" aria-busy="true" aria-label="正在载入推荐">
+			<div class="mb-9 rounded-[20px] bg-elev/70 p-4 sm:p-6 lg:p-8">
+				<div class="flex items-center gap-5 sm:gap-6 lg:gap-8">
+					<div
+						class="skeleton hidden aspect-2/3 w-[8rem] shrink-0 rounded-[12px] sm:block lg:w-[9.5rem]"
+					></div>
+					<div class="min-w-0 flex-1">
+						<div class="skeleton h-8 w-[min(18rem,65%)] rounded-full sm:h-9 lg:h-10"></div>
+						<div class="skeleton mt-3 h-3 w-[min(13rem,45%)] rounded-full"></div>
+						<div class="mt-5 flex gap-2">
+							<div class="skeleton h-9 w-[7.25rem] rounded-[9px]"></div>
+							<div class="skeleton h-9 w-[5.5rem] rounded-[9px]"></div>
+						</div>
 					</div>
 				</div>
-			{/each}
+			</div>
+
+			<div class="space-y-8">
+				{#each ['a', 'b', 'c'] as row (row)}
+					<section>
+						<header class="mb-2 flex items-end justify-between">
+							<div class="skeleton h-[1.375rem] w-[7rem] rounded-full"></div>
+							<div class="skeleton h-3 w-8 rounded-full"></div>
+						</header>
+						<div
+							class="flex gap-3 overflow-hidden [mask-image:linear-gradient(to_right,black_90%,transparent)] pl-6"
+						>
+							{#each Array.from({ length: 10 }, (_, i) => i) as index (index)}
+								<div class="w-[clamp(7rem,8.2vw,10rem)] shrink-0">
+									<div class="skeleton aspect-2/3 w-full rounded-[12px]"></div>
+									<div class="skeleton mt-[7px] h-[13px] w-4/5 rounded-full"></div>
+									<div class="skeleton mt-[5px] h-[11px] w-2/5 rounded-full"></div>
+								</div>
+							{/each}
+						</div>
+					</section>
+				{/each}
+			</div>
 		</div>
 	{:else if failed}
 		<EmptyState

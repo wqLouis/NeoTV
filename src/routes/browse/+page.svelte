@@ -555,10 +555,10 @@
 	closedby="any"
 	aria-label="筛选"
 	onclose={() => (filtersOpen = false)}
-	class="m-0 mt-auto max-h-[86dvh] w-full max-w-none lg:m-auto lg:w-[min(32rem,calc(100vw-3rem))]"
+	class="m-0 mt-auto max-h-[calc(var(--app-h)*0.86)] w-full max-w-none lg:m-auto lg:w-[min(32rem,calc(var(--app-w)-3rem))]"
 >
 	<div
-		class="flex max-h-[86dvh] flex-col overflow-hidden rounded-t-[20px] border-t border-sep bg-elev text-label shadow-float lg:max-h-[min(38rem,calc(100dvh-4rem))] lg:rounded-[16px] lg:border"
+		class="flex max-h-[calc(var(--app-h)*0.86)] flex-col overflow-hidden rounded-t-[20px] border-t border-sep bg-elev text-label shadow-float lg:max-h-[min(38rem,calc(var(--app-h)-4rem))] lg:rounded-[16px] lg:border"
 	>
 		<header class="flex items-center justify-between gap-3 px-5 pt-4 pb-3">
 			<h2 class="text-headline text-label">筛选</h2>

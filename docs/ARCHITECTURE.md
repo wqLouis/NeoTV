@@ -118,6 +118,7 @@ The frontend is a SvelteKit static app. It handles:
 - `src/lib` is imported as `#lib/*` through the `imports` map in `package.json`; the matching `paths` in `tsconfig.json` keeps TypeScript in sync.
 - Overlays use the native `<dialog>` element with `closedby="any"` and `showModal()`; Esc, the platform back gesture, and light dismiss work without custom code.
 - Theme overrides are stored in `localStorage`, pre-applied by an inline script in `app.html`, and mirrored to `<meta name="color-scheme">` so both `light-dark()` colours and native UI (scrollbars, form controls) follow the choice.
+- The interface scale (90–125%) is also pre-applied in `app.html` as `--ui-scale`; `<html>` uses it as `zoom`, viewport-sized surfaces read `--app-h`/`--app-w`, and top-layer popovers convert visual coordinates back to layout px with `getUiScale()`.
 
 #### Toolchain pins
 

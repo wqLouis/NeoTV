@@ -65,6 +65,28 @@
 		</script>
 
 		<script>
+			// Apply the stored UI scale before first paint. Mirrors
+			// src/lib/utils/ui-scale.ts; the CSS reads --ui-scale.
+			(function () {
+				try {
+					var settings = {};
+					try {
+						settings = JSON.parse(localStorage.getItem('appSettings') || '{}');
+					} catch (error) {
+						settings = {};
+					}
+					var scale = Number(settings.uiScale);
+					if (!isFinite(scale) || scale < 0.85 || scale > 1.35) scale = 1;
+					var root = document.documentElement;
+					root.style.setProperty('--ui-scale', String(scale));
+					if (scale !== 1) root.style.setProperty('zoom', String(scale));
+				} catch (error) {
+					/* no storage: keep 100% */
+				}
+			})();
+		</script>
+
+		<script>
 			// Native context menus are not part of this UI. Cards open their own
 			// menu (and call preventDefault), text fields keep the system one.
 			document.addEventListener('contextmenu', function (event) {

@@ -111,6 +111,14 @@ cards on a phone, four from 640, then five/six/seven as the window earns it. A
 narrow window shows fewer, larger posters instead of a wall of thumbnails. Shelf rails size their cards with `clamp(7rem, 8.2vw, 10rem)`
 so both surfaces feel like the same collection at different scales.
 
+**UI scale.** 设置 → 外观 → 界面缩放 zooms the document root 90–125%, so
+text, controls and materials grow together. `zoom` does not adjust viewport
+units or the layout viewport for `dvh`, so viewport-sized surfaces read
+`--app-h` / `--app-w`, and top-layer popovers convert visual
+`getBoundingClientRect()` coordinates back to layout px through
+`getUiScale()`. The stored scale is applied from `app.html` before first
+paint.
+
 Controls: buttons 28/32/36 tall, search field 28 (toolbar) or 36 (page),
 text fields 32, selects 28/32, switches 42 × 24, segmented control 32 with a
 raised thumb, sidebar rows 32 with a 9px radius. Toolbar controls are 28px so
@@ -131,11 +139,11 @@ the search capsule and the circular buttons share one baseline.
   the trigger. The list centres on its trigger when it is wider, and left-aligns
   when narrower. No native picker anywhere (the native one cannot be branded in
   WebKitGTK, and `appearance: base-select` is not supported there yet).
-- `ui/PosterCard` — 2:3 art, 12px radius, score as a glass badge on the artwork,
-  then title (12.5), a caption line (`year · genre`, or the caller's label) and
-  an optional credit line (`导演 …` / `主演 …`). Keeping the score on the art
-  buys a second text line without making cards taller. Right-click menu
-  (`ui/Menu`).
+- `ui/PosterCard` — 2:3 art, 12px radius, **borderless**: no ring, no resting
+  shadow, elevation only on hover. The score rides on the artwork as a 50%
+  black badge, so the caption stays two lines: title (13/500, label) and one
+  meta line (11, label-3) joining `year · genre` or the kind with `导演 …` /
+  `主演 …`. Right-click menu (`ui/Menu`).
 - Side rail (`+layout.svelte`, compact touch) — actions (搜索, 设置) and
   destinations (首页, 浏览, 片库) as two vertical glass capsules, 40px circles,
   selection pill sliding with `translateY` and spring easing. Labels stay in
@@ -150,10 +158,14 @@ the search capsule and the circular buttons share one baseline.
 - `ui/SettingsGroup` / `ui/SettingsRow` — inset grouped lists.
 - Toasts — sonner keeps the motion; the surface is the 12px menu material,
   13px/500 title, 12px description, compact (fit-content, centred).
-- `components/VideoSourceOverlay` — the title page. Below `lg` it is a full
-  screen cover with its own header, hero poster, rating, `year · genre ·
-region · runtime`, director/cast, 简介 and 豆瓣短评 above the line list; at
-  `lg` it becomes the two-pane dialog. Fastest line first, signal bars from
+- `components/VideoSourceOverlay` — the title page. The poster is the card: it
+  fills the column edge to edge, and 豆瓣 score, title (24/700, white) plus
+  `year · genre · region · runtime` sit on the artwork's own darkened band
+  (`.poster-scrim` 88% → 0 with a masked 10px `.poster-blur` the lean profile
+  drops). Director, cast, 简介 and 豆瓣短评 follow on the panel surface, which
+  scrolls with the same top/bottom edge fade as the line list. Below `lg` the
+  page is a full-screen cover; at `lg` it is the two-pane dialog. Fastest line
+  first, signal bars from
   measured latency, accent reserved for the "最快" marker. Metadata comes from
   `subject_abstract`; a synopsis is only reused when a source's title matches
   exactly, because the search is fuzzy and happily returns 我不是食神.
@@ -187,6 +199,17 @@ region · runtime`, director/cast, 简介 and 豆瓣短评 above the line list; 
   Selecting filters rewrites the URL with a shallow replace, so the address bar
   and the pins never drift apart.
 
+## Loading
+
+Skeletons are the layout, not a generic block grid: the home skeleton draws the
+hero panel at real padding with a poster-sized block, then shelves with the same
+title row, card width (`clamp(7rem, 8.2vw, 10rem)`), 12px radius and two caption
+lines the real cards will have. Every block fades in over 240ms and the row's
+right edge is masked to transparent so it dissolves instead of slicing through a
+poster. The fill is `color-mix(in srgb, var(--label) 7%, transparent)` with a 5%
+shimmer, which lands at the same contrast in both themes — a grey slab in dark
+mode is a bug, not a skeleton.
+
 ## Motion
 
 Three durations, one curve family: `--dur-1` 90ms (press, menu), `--dur-2`
@@ -199,7 +222,12 @@ Three durations, one curve family: `--dur-1` 90ms (press, menu), `--dur-2`
 - Route changes use the View Transitions API on the content area only
   (`view-transition-name: app-content`, root snapshots disabled): old fades
   down 130ms, new rises 5px in 200ms. Where VT is missing, the same fade runs
-  as a WAAPI fallback — no remount, no layout thrash.
+  as a WAAPI fallback — no remount, no layout thrash. Compact windows skip VT
+  and use the WAAPI fade, so the live bottom tab bar is never snapshotted (and
+  never pseudo-scaled by the UI zoom). Sibling top-level destinations
+  (首页/浏览/搜索/片库/设置) use the WAAPI fade too: their panels differ in
+  height, and a snapshot cross-fade reads as the old page stretching rather
+  than a navigation.
 - Bottom sheets (`data-sheet="bottom"`) fly the full height of the panel in
   420ms on the expo-out curve, so they read as a sheet arriving rather than a
   card popping; desktop dialogs keep the 8px rise.
@@ -211,6 +239,10 @@ Three durations, one curve family: `--dur-1` 90ms (press, menu), `--dur-2`
 - Only `transform`, `scale`, `translate`, `opacity` and colour are animated;
   never `width`, `height` or `top`.
 - `prefers-reduced-motion: reduce` removes every transition and animation.
+
+The page bottom carries the same idea at full strength: a 96px `--bg` fade under
+the last row, tall enough to sit behind the tab bar, so a cut-off shelf reads as
+"more below" instead of a clipped image.
 
 Scroll edges: content keeps moving behind the chrome, so the boundary is a
 9px masked blur plus a 70% scrim that fades out over 72px (mask opaque to 38%,

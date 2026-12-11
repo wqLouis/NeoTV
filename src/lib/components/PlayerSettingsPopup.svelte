@@ -80,7 +80,7 @@
 	closedby="any"
 	aria-labelledby="player-settings-title"
 	onclose={onClose}
-	class="m-0 ml-auto h-dvh max-h-none w-[min(22rem,100%)] max-w-none overflow-hidden p-0"
+	class="m-0 ml-auto h-[var(--app-h)] max-h-none w-[min(22rem,100%)] max-w-none overflow-hidden p-0"
 >
 	<div
 		class="flex h-full flex-col border-l border-sep/70 bg-[var(--menu-bg)] text-label backdrop-blur-3xl"

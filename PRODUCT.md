@@ -29,7 +29,7 @@ Everything that normally lives on someone else's server lives in the local app: 
 - Used at home, on a personal network; network identity matters because source speed is network-dependent and speed results are cached per network.
 - Browsing is poster-led: 豆瓣 supplies covers, ratings, year, and genre; the source APIs supply playable episodes.
 - Multi-step flow per title: discover (豆瓣 chart or search) → open a title → compare sources/episodes → play → possibly switch source mid-stream if it stalls.
-- Settings are consulted rarely but matter: which API sources are enabled, custom API endpoints, ad filtering, content filters, theme, grid density.
+- Settings are consulted rarely but matter: which API sources are enabled, custom API endpoints, ad filtering, content filters, theme, interface scale, grid density.
 - Playback happens in-app (hls.js + Rust loader / native video), with quality, playback rate, and subtitle selection.
 
 ## Capabilities and Constraints
@@ -41,7 +41,7 @@ Confirmed functionality:
 - Source selection with latency/throughput testing and ranking; manual override.
 - HLS playback with quality levels, playback rate, subtitle tracks, ad filtering, resume, and source switching.
 - Watch history and favourites, persisted locally by the Rust backend.
-- Settings: source selection, custom APIs, ad/content filters, theme (light/dark/system), grid density.
+- Settings: source selection, custom APIs, ad/content filters, theme (light/dark/system), interface scale, grid density.
 - Image and API response caching; HLS segment preloading.
 
 Technical constraints:

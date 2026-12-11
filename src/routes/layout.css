@@ -155,6 +155,14 @@
 		1 100%
 	);
 
+	/*
+	 * UI scale: applied as zoom on <html>; the usable layout viewport shrinks
+	 * by the same factor, so explicit viewport sizes read these tokens.
+	 */
+	--ui-scale: 1;
+	--app-h: calc(100dvh / var(--ui-scale, 1));
+	--app-w: calc(100vw / var(--ui-scale, 1));
+
 	--page-x: 1rem;
 	--player-chrome: rgba(18, 18, 20, 0.72);
 	/* Scroll edge veil: peaks around 40%, never a solid band. */
@@ -380,6 +388,12 @@
 		background: transparent;
 	}
 
+	/* Same gutter with or without a scrollbar: tab switches between pages of
+	   different heights must not shift the whole content sideways. */
+	#main-content {
+		scrollbar-gutter: stable;
+	}
+
 	html {
 		font-family: var(--font-sans);
 		-webkit-font-smoothing: antialiased;
@@ -601,6 +615,14 @@
 			color-mix(in srgb, var(--edge-color, var(--bg)) 56%, transparent) 36%,
 			transparent 100%
 		);
+	}
+
+	/* Under the floating tab bar the content reads through more frost, so the
+	   bottom dissolve gets a heavier backdrop pass. Geometry is unchanged. */
+	.edge-fade-deep::before {
+		inset: -5rem 0 0;
+		-webkit-backdrop-filter: blur(22px) saturate(145%);
+		backdrop-filter: blur(22px) saturate(145%);
 	}
 
 	[data-perf='low'] .edge-fade::before {
@@ -865,24 +887,82 @@
 		animation: rise-in 320ms var(--ease-out) both;
 	}
 
+	@keyframes fade-in {
+		from {
+			opacity: 0;
+		}
+	}
+
+	/* Skeletons arrive quietly instead of snapping into an empty page. */
+	.animate-fade {
+		animation: fade-in 260ms var(--ease-out) both;
+	}
+
 	@keyframes shimmer {
 		100% {
 			transform: translateX(100%);
 		}
 	}
 
+	/*
+	 * Skeletons stay a step above the surface, never a grey slab: the fill is
+	 * derived from the label colour so light and dark land at the same contrast.
+	 */
 	.skeleton {
 		position: relative;
 		overflow: hidden;
-		background: var(--fill);
+		background: color-mix(in srgb, var(--label) 7%, transparent);
+		animation: fade-in 240ms var(--ease-out) both;
 	}
 	.skeleton::after {
 		content: '';
 		position: absolute;
 		inset: 0;
 		transform: translateX(-100%);
-		background: linear-gradient(90deg, transparent, var(--fill-2), transparent);
-		animation: shimmer 1.6s infinite;
+		background: linear-gradient(
+			90deg,
+			transparent,
+			color-mix(in srgb, var(--label) 5%, transparent),
+			transparent
+		);
+		animation: shimmer 1.8s ease-in-out infinite;
+	}
+
+	/*
+	 * Poster caption scrim: the artwork runs to the card edge, and the caption
+	 * sits on a band that darkens, then blurs, then dissolves into the image.
+	 */
+	.poster-scrim,
+	.poster-blur {
+		position: absolute;
+		inset-inline: 0;
+		bottom: 0;
+		pointer-events: none;
+	}
+
+	.poster-scrim {
+		z-index: 0;
+		height: 58%;
+		background: linear-gradient(
+			to top,
+			rgba(0, 0, 0, 0.88) 0%,
+			rgba(0, 0, 0, 0.62) 38%,
+			rgba(0, 0, 0, 0.22) 72%,
+			transparent 100%
+		);
+	}
+
+	.poster-blur {
+		z-index: 0;
+		height: 42%;
+		-webkit-backdrop-filter: blur(10px) saturate(115%);
+		backdrop-filter: blur(10px) saturate(115%);
+		-webkit-mask-image: linear-gradient(to top, black 0%, black 45%, transparent 100%);
+		mask-image: linear-gradient(to top, black 0%, black 45%, transparent 100%);
+	}
+
+	[data-perf='low'] .poster-blur {
+		display: none;
 	}
 
 	.no-drag {
@@ -902,16 +982,6 @@
 
 	.app-content {
 		view-transition-name: app-content;
-	}
-
-	.app-tabbar {
-		view-transition-name: tab-bar;
-	}
-
-	::view-transition-group(tab-bar),
-	::view-transition-old(tab-bar),
-	::view-transition-new(tab-bar) {
-		animation: none;
 	}
 
 	::view-transition-group(app-content) {
@@ -999,8 +1069,8 @@
 /* Native <dialog> sheets, restyled to the platform's materials. */
 @layer components {
 	dialog {
-		max-width: min(100vw - 2rem, 34rem);
-		max-height: calc(100dvh - 2rem);
+		max-width: min(var(--app-w) - 2rem, 34rem);
+		max-height: calc(var(--app-h) - 2rem);
 		border: 0;
 		padding: 0;
 		background: transparent;
@@ -1028,7 +1098,7 @@
 
 	dialog[data-sheet='trailing'] {
 		margin: 0 0 0 auto;
-		height: 100dvh;
+		height: var(--app-h);
 		max-height: none;
 	}
 

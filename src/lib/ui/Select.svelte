@@ -1,5 +1,6 @@
 <script lang="ts" generics="T extends string | number">
 	import { CaretDown, Check } from 'phosphor-svelte';
+	import { getUiScale } from '#lib/utils/ui-scale';
 	import { placePopup } from './popover-placement';
 
 	let {
@@ -131,12 +132,19 @@
 		if (!list) return;
 		if (open) {
 			const rect = triggerEl?.getBoundingClientRect();
-			list.style.minWidth = `${rect?.width ?? 0}px`;
+			/* Rects are visual px under zoom; placement uses layout px. */
+			const scale = getUiScale();
+			const triggerWidth = (rect?.width ?? 0) / scale;
+			list.style.minWidth = `${triggerWidth}px`;
 			if (!list.matches(':popover-open')) list.showPopover();
 			if (rect) {
 				// Popups wider than their button centre on it; narrower ones align left.
-				const offset = list.offsetWidth > rect.width ? (rect.width - list.offsetWidth) / 2 : 0;
-				placePopup(list, { x: rect.left + offset, y: rect.bottom + 6, flipY: rect.top - 6 });
+				const offset = list.offsetWidth > triggerWidth ? (triggerWidth - list.offsetWidth) / 2 : 0;
+				placePopup(list, {
+					x: rect.left / scale + offset,
+					y: rect.bottom / scale + 6,
+					flipY: rect.top / scale - 6
+				});
 			}
 			list.focus({ preventScroll: true });
 		} else if (list.matches(':popover-open')) {
