@@ -6,14 +6,25 @@ on:
       - 'v*'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
 jobs:
   ###########################################################################
-  # Linux build (x86_64)
+  # Linux — .deb, .rpm, .AppImage + bare binary (x86_64)
   ###########################################################################
   build-linux:
     name: 'Linux (x86_64)'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
@@ -24,7 +35,13 @@ jobs:
         with:
           targets: x86_64-unknown-linux-gnu
 
-      - name: Install system dependencies (Tauri)
+      - name: Cache Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: linux-x86_64
+
+      - name: Install system dependencies (Tauri + bundlers)
         run: |
           sudo apt-get update -y
           sudo apt-get install -y \
@@ -35,209 +52,245 @@ jobs:
             patchelf \
             libssl-dev \
             libsoup-3.0-dev \
-            libjavascriptcoregtk-4.1-dev
+            libjavascriptcoregtk-4.1-dev \
+            rpm \
+            file \
+            desktop-file-utils
+          # linuxdeploy runs from an AppImage; the runtime is optional because we
+          # extract it below, but install it when the distro still ships it.
+          sudo apt-get install -y libfuse2 || sudo apt-get install -y libfuse2t64 || true
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
 
       - name: Install Bun dependencies
-        run: bun install
+        run: bun install --frozen-lockfile
 
-      - name: Build frontend
-        run: bun run build
-
-      - name: Build Tauri app (release)
+      - name: Build bundles
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+          NO_STRIP: 1
         run: |
-          cd src-tauri
-          cargo build --release --target x86_64-unknown-linux-gnu
+          bunx tauri build --target x86_64-unknown-linux-gnu \
+            --bundles deb,rpm,appimage
 
-      - name: Prepare artifacts
+      - name: Collect artifacts
         run: |
           mkdir -p dist-linux
           cp src-tauri/target/x86_64-unknown-linux-gnu/release/neotv dist-linux/neotv
           chmod +x dist-linux/neotv
+          find src-tauri/target/x86_64-unknown-linux-gnu/release/bundle -type f \
+            \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) \
+            -exec cp {} dist-linux/ \;
+          ls -lh dist-linux
 
-      - name: Upload Linux artifact
+      - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: NeoTV-linux-x86_64
-          path: dist-linux/neotv
-          compression-level: 0
+          name: NeoTV-linux
+          path: dist-linux/*
           if-no-files-found: error
+          compression-level: 0
 
   ###########################################################################
-  # Windows build (x86_64)
+  # Windows — NSIS setup .exe + .msi (x86_64)
   ###########################################################################
   build-windows:
     name: 'Windows (x86_64)'
     runs-on: windows-latest
-    timeout-minutes: 45
-    outputs:
-      msi_path: ${{ steps.find-outputs.outputs.MSI_PATH }}
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: windows-x86_64
+
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
 
       - name: Install Bun dependencies
-        run: bun install
+        run: bun install --frozen-lockfile
 
-      - name: Build frontend
-        run: bun run build
+      - name: Build installers
+        run: bunx tauri build --target x86_64-pc-windows-msvc --bundles nsis,msi
 
-      - name: Build Windows exe + MSI
-        run: bunx tauri build
-
-      - name: Find outputs
-        id: find-outputs
+      - name: Collect artifacts
         shell: pwsh
         run: |
-          $exe = Get-ChildItem ./src-tauri/target/release -Filter "*.exe" -File -EA SilentlyContinue | Where-Object { $_.FullName -notmatch "WebView2" -and $_.FullName -notmatch "setup" } | Select-Object -First 1 -ExpandProperty FullName
-          $msi = Get-ChildItem ./src-tauri/target/release -Filter "*.msi" -File -EA SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
-          echo "EXE_PATH=$exe"
-          echo "MSI_PATH=$msi"
-          echo "EXE_PATH=$exe" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          echo "MSI_PATH=$msi" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          New-Item -ItemType Directory -Force -Path dist-win | Out-Null
+          Copy-Item src-tauri/target/x86_64-pc-windows-msvc/release/*.exe dist-win/ -ErrorAction SilentlyContinue
+          Copy-Item src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe dist-win/ -ErrorAction SilentlyContinue
+          Copy-Item src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi dist-win/ -ErrorAction SilentlyContinue
+          Get-ChildItem dist-win | Format-Table Name, Length
+          if (-not (Get-ChildItem dist-win)) {
+            throw "No Windows bundles were produced"
+          }
 
-      - name: Upload exe artifact
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: NeoTV-win-exe
-          path: ${{ steps.find-outputs.outputs.EXE_PATH }}
-          retention-days: 7
-
-      - name: Upload MSI artifact
-        if: steps.find-outputs.outputs.MSI_PATH != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: NeoTV-win-msi
-          path: ${{ steps.find-outputs.outputs.MSI_PATH }}
-          retention-days: 7
+          name: NeoTV-windows
+          path: dist-win/*
+          if-no-files-found: error
+          compression-level: 0
 
   ###########################################################################
-  # Android build (aarch64)
+  # Android — signed APK (arm64-v8a), the tablet target
   ###########################################################################
   build-android:
-    name: 'Android (aarch64)'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    name: 'Android (arm64)'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Install Rust targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Cache Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: android
+
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
 
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
+      - name: Setup Android SDK + NDK
         uses: android-actions/setup-android@v3
 
+      - name: Install NDK
+        run: |
+          sdkmanager --install "ndk;27.0.12077973" "platforms;android-34" "build-tools;34.0.0"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
       - name: Install Bun dependencies
-        run: bun install
+        run: bun install --frozen-lockfile
 
       - name: Initialize Android project
         run: |
           rm -rf src-tauri/gen/android
           bunx tauri android init --ci
 
-      - name: Copy custom Android files
+      - name: Apply NeoTV Android sources
         run: |
-          # MainActivity
-          cp -f src-tauri/mobile/android/app/src/main/java/com/neotv/app/MainActivity.kt \
-                src-tauri/gen/android/app/src/main/java/com/neotv/app/
-
-          # Themes
-          cp -f src-tauri/mobile/android/app/src/main/res/values/themes.xml \
-                src-tauri/gen/android/app/src/main/res/values/
-          cp -f src-tauri/mobile/android/app/src/main/res/values-night/themes.xml \
-                src-tauri/gen/android/app/src/main/res/values-night/ 2>/dev/null || true
-
-          # Icons - replace default launcher icons with custom ones
+          APP=src-tauri/gen/android/app
+          # Kotlin sources (MainActivity hooks, WifiInfo, application class).
+          cp -f src-tauri/mobile/android/app/src/main/java/com/neotv/app/*.kt \
+                "$APP/src/main/java/com/neotv/app/"
+          # Manifest (leanback + wifi permissions) and themes.
+          cp -f src-tauri/mobile/android/app/src/main/AndroidManifest.xml "$APP/src/main/"
+          cp -f src-tauri/mobile/android/app/src/main/res/values/themes.xml "$APP/src/main/res/values/"
+          cp -f src-tauri/mobile/android/app/src/main/res/values-night/themes.xml "$APP/src/main/res/values-night/" 2>/dev/null || true
+          # Launcher icons from the shared icon set.
           for dir in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
-            cp -f src-tauri/icons/icon.png \
-                  src-tauri/gen/android/app/src/main/res/mipmap-${dir}/ic_launcher.png 2>/dev/null || true
-            cp -f src-tauri/icons/icon.png \
-                  src-tauri/gen/android/app/src/main/res/mipmap-${dir}/ic_launcher_round.png 2>/dev/null || true
+            for name in ic_launcher ic_launcher_round ic_launcher_foreground; do
+              cp -f src-tauri/icons/icon.png "$APP/src/main/res/mipmap-${dir}/${name}.png" 2>/dev/null || true
+            done
           done
 
-      - name: Build frontend
-        run: bun run build
-
-      - name: Build Android APK (aarch64)
-        run: bunx tauri android build --target aarch64
+      - name: Build APK
+        run: bunx tauri android build --apk --target aarch64
 
       - name: Sign APK
         env:
-          ANDROID_HOME: /usr/local/lib/android/sdk
-          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > release.keystore
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | head -1)
-          if [ -z "$APKSIGNER" ]; then
-            echo "ERROR: apksigner not found in $ANDROID_HOME/build-tools"
-            exit 1
+          mkdir -p dist-android
+          UNSIGNED=$(find src-tauri/gen/android/app/build/outputs/apk -name '*-release-unsigned.apk' | head -1)
+          if [ -z "$UNSIGNED" ]; then
+            UNSIGNED=$(find src-tauri/gen/android/app/build/outputs/apk -name '*release*.apk' | head -1)
           fi
-          "$APKSIGNER" sign --ks release.keystore \
-            --ks-key-alias libretv-key \
-            --ks-pass pass:"$KEYSTORE_PASS" \
-            --key-pass pass:"$KEY_PASS" \
-            --out NeoTV.apk src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk
+          if [ -z "$UNSIGNED" ]; then
+            echo "No APK produced"; exit 1
+          fi
+
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::No signing secrets — shipping the unsigned APK."
+            cp "$UNSIGNED" "dist-android/NeoTV-${GITHUB_REF_NAME}-unsigned.apk"
+            exit 0
+          fi
+
+          echo "$KEYSTORE_BASE64" | base64 --decode > release.keystore
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort | tail -1)
+          "$APKSIGNER" sign \
+            --ks release.keystore \
+            --ks-key-alias "${KEY_ALIAS:-libretv-key}" \
+            --ks-pass "pass:$KEYSTORE_PASSWORD" \
+            --key-pass "pass:$KEY_PASSWORD" \
+            --out "dist-android/NeoTV-${GITHUB_REF_NAME}.apk" \
+            "$UNSIGNED"
           rm -f release.keystore
+          "$APKSIGNER" verify --print-certs "dist-android/NeoTV-${GITHUB_REF_NAME}.apk" | head -5
+          ls -lh dist-android
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NeoTV-android-aarch64
-          path: NeoTV.apk
-          retention-days: 7
+          name: NeoTV-android
+          path: dist-android/*.apk
+          if-no-files-found: error
+          compression-level: 0
 
   ###########################################################################
-  # Release
+  # Release — attach everything to the GitHub release for the pushed tag
   ###########################################################################
   release:
+    name: 'Publish release'
     needs: [build-linux, build-windows, build-android]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
-      - name: Download Linux
+      - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
-          name: NeoTV-linux-x86_64
+          path: artifacts
+          merge-multiple: true
 
-      - name: Download Windows exe
-        uses: actions/download-artifact@v4
-        with:
-          name: NeoTV-win-exe
+      - name: List release assets
+        run: ls -lhR artifacts
 
-      - name: Download Windows MSI
-        if: needs.build-windows.outputs.msi_path != ''
-        uses: actions/download-artifact@v4
-        with:
-          name: NeoTV-win-msi
-
-      - name: Download Android APK
-        uses: actions/download-artifact@v4
-        with:
-          name: NeoTV-android-aarch64
-
-      - name: Create Release
+      - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            neotv
-            *.exe
-            *.msi
-            *.apk
+          tag_name: ${{ github.ref_name }}
+          name: NeoTV ${{ github.ref_name }}
+          files: artifacts/*
+          fail_on_unmatched_files: true
           generate_release_notes: true
+          draft: false
+          prerelease: false
+          make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
