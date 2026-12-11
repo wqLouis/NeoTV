@@ -51,11 +51,12 @@ export function applyEffectsProfile(value: EffectsProfile) {
 }
 
 function createSettingsStore() {
-	let settings = $state<Settings>(loadSettings());
+	const initial = loadSettings();
+	let settings = $state<Settings>(initial);
 
 	/* The inline app.html script applies this before paint; re-apply here so
 	   an imported or reset value always reaches the document. */
-	applyUiScale(settings.uiScale);
+	applyUiScale(initial.uiScale);
 
 	function loadSettings(): Settings {
 		if (!browser) return DEFAULT_SETTINGS;
