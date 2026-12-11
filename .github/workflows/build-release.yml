@@ -68,6 +68,9 @@ jobs:
       - name: Install Bun dependencies
         run: bun install --frozen-lockfile
 
+      - name: Build frontend
+        run: bun run build
+
       # Every step tees into build-linux.log, which is uploaded when anything
       # fails so the run can be diagnosed from the artifacts alone.
       - name: Build binary
@@ -154,6 +157,9 @@ jobs:
 
       - name: Install Bun dependencies
         run: bun install --frozen-lockfile
+
+      - name: Build frontend
+        run: bun run build
 
       - name: Build installers
         shell: pwsh
@@ -268,6 +274,9 @@ jobs:
               cp -f src-tauri/icons/icon.png "$APP/src/main/res/mipmap-${dir}/${name}.png" 2>/dev/null || true
             done
           done
+
+      - name: Build frontend
+        run: bun run build
 
       - name: Build APK
         run: bunx tauri android build --apk --target aarch64

@@ -5,6 +5,7 @@
 	"identifier": "com.neotv.app",
 	"build": {
 		"frontendDist": "../dist",
+		"beforeBuildCommand": "bun run build",
 		"beforeDevCommand": "bun run dev",
 		"devUrl": "http://localhost:5173"
 	},
