@@ -22,13 +22,19 @@ const NETWORK_ID_MAX_CHARS: usize = 64;
 /// Characters that are unsafe in a file name on some platform.
 const UNSAFE_FILE_CHARS: [char; 10] = ['/', '\\', ':', '*', '?', '"', '<', '>', '|', ' '];
 
+/// Serialised in camelCase so the webview can round-trip the episode index:
+/// the frontend sends `episodeIndex`, and reading it as `episode_index` silently
+/// dropped the value, so resuming from history always started at episode one.
+/// `alias` keeps files written before the rename readable.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HistoryItem {
     pub id: String,
     pub title: String,
     pub source: String,
     pub cover: Option<String>,
     pub episode: Option<String>,
+    #[serde(alias = "episode_index")]
     pub episode_index: Option<i32>,
 }
 
@@ -374,6 +380,27 @@ mod tests {
 
         storage.favourites_remove("a", "src", Some("1"));
         assert!(storage.favourites_get_all().is_empty());
+    }
+
+    #[test]
+    fn history_episode_index_round_trips_and_legacy_files_load() {
+        let item = history_item("a", None);
+        let item = HistoryItem {
+            episode_index: Some(3),
+            ..item
+        };
+
+        let json = serde_json::to_string(&item).unwrap();
+        assert!(json.contains("\"episodeIndex\":3"), "{json}");
+        let restored: HistoryItem = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.episode_index, Some(3));
+
+        // Files written before the camelCase rename still deserialize.
+        let legacy: HistoryItem = serde_json::from_str(
+            r#"{"id":"a","title":"t","source":"s","cover":null,"episode":null,"episode_index":3}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.episode_index, Some(3));
     }
 
     #[test]

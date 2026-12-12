@@ -5,8 +5,70 @@ export interface HistoryItem {
 	title: string;
 	source: string;
 	cover?: string;
-	episode?: string;
+	episode?: string | null;
 	episodeIndex?: number;
+}
+
+/** Wire shape from Rust: absent optional fields arrive as `null`, and older
+ *  builds spell `episodeIndex` in snake_case. */
+interface RawHistoryItem {
+	id: string;
+	title: string;
+	source: string;
+	cover?: string | null;
+	episode?: string | null;
+	episode_index?: number | null;
+	episodeIndex?: number | null;
+}
+
+/** Maximum number of entries kept, matching the Rust store. */
+const HISTORY_LIMIT = 100;
+
+/**
+ * One entry is `(id, source, episode)`. An absent episode and `null` are the
+ * same entry — the player records a whole-title item with `undefined`, Rust
+ * round-trips it as `null`. Treating those as different entries produced two
+ * rows with the same keyed-`#each` key, which Svelte rejects at runtime and
+ * SvelteKit surfaced as a 500 page on the library screen.
+ */
+function entryKey(item: { id: string; source: string; episode?: string | null }): string {
+	return JSON.stringify([item.id, item.source, item.episode ?? null]);
+}
+
+function normalize(item: HistoryItem): HistoryItem {
+	return {
+		id: item.id,
+		title: item.title,
+		source: item.source,
+		...(item.cover ? { cover: item.cover } : {}),
+		episode: item.episode ?? null,
+		...(typeof item.episodeIndex === 'number' ? { episodeIndex: item.episodeIndex } : {})
+	};
+}
+
+function fromRaw(item: RawHistoryItem): HistoryItem {
+	return normalize({
+		id: item.id,
+		title: item.title,
+		source: item.source,
+		cover: item.cover ?? undefined,
+		episode: item.episode ?? null,
+		episodeIndex: item.episodeIndex ?? item.episode_index ?? undefined
+	});
+}
+
+/** Keep the first occurrence of every entry, so an old duplicate on disk can
+ *  never crash the keyed list again. */
+function dedupe(items: HistoryItem[]): HistoryItem[] {
+	const keys: string[] = [];
+	const unique: HistoryItem[] = [];
+	for (const item of items) {
+		const key = entryKey(item);
+		if (keys.includes(key)) continue;
+		keys.push(key);
+		unique.push(item);
+	}
+	return unique;
 }
 
 function createHistoryStore() {
@@ -16,7 +78,8 @@ function createHistoryStore() {
 	async function loadHistory() {
 		try {
 			if (!isTauri()) return;
-			history = await invoke<HistoryItem[]>('history_get_all');
+			const items = await invoke<RawHistoryItem[]>('history_get_all');
+			history = dedupe(items.map(fromRaw)).slice(0, HISTORY_LIMIT);
 		} catch (e) {
 			console.error('[History] Failed to load from Rust:', e);
 			history = [];
@@ -36,26 +99,23 @@ function createHistoryStore() {
 		async add(item: HistoryItem) {
 			try {
 				if (!isTauri()) return;
-				await invoke('history_add', { item });
-				const existingIdx = history.findIndex(
-					(h) => h.id === item.id && h.source === item.source && h.episode === item.episode
-				);
-				if (existingIdx >= 0) {
-					history = history.map((h, i) => (i === existingIdx ? item : h));
-				} else {
-					history = [item, ...history].slice(0, 100);
-				}
+				const entry = normalize(item);
+				await invoke('history_add', { item: entry });
+				const key = entryKey(entry);
+				history = dedupe([
+					entry,
+					...history.filter((existing) => entryKey(existing) !== key)
+				]).slice(0, HISTORY_LIMIT);
 			} catch (e) {
 				console.error('[History] Failed to add:', e);
 			}
 		},
-		async remove(id: string, source: string, episode?: string) {
+		async remove(id: string, source: string, episode?: string | null) {
 			try {
 				if (!isTauri()) return;
+				const key = entryKey({ id, source, episode });
 				await invoke('history_remove', { id, source, episode: episode ?? null });
-				history = history.filter(
-					(h) => !(h.id === id && h.source === source && h.episode === episode)
-				);
+				history = history.filter((item) => entryKey(item) !== key);
 			} catch (e) {
 				console.error('[History] Failed to remove:', e);
 			}
