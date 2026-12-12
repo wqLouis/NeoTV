@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { enableLightDismissFallback, hideDialog, showDialog } from '#lib/utils/dialog';
+	import { scrollEdge } from '#lib/actions/scroll-edge';
 	import { tick } from 'svelte';
-	import { X } from 'phosphor-svelte';
-	import { Check } from 'phosphor-svelte';
+	import { Check, X } from 'phosphor-svelte';
+	import SegmentedControl from '#lib/ui/SegmentedControl.svelte';
 
 	interface Episode {
 		episode: string;
@@ -48,50 +49,99 @@
 	let dialogEl = $state<HTMLDialogElement | null>(null);
 	let bodyEl = $state<HTMLDivElement | null>(null);
 	let episodesEl = $state<HTMLElement | null>(null);
+	let bodyEdges = $state({ start: false, end: false });
+
+	const speeds = $derived(
+		speedOptions.map((speed) => ({
+			value: String(speed),
+			label: speed === 1 ? '正常' : `${speed}×`
+		}))
+	);
+
+	/* What the sheet is currently talking about, under its title. */
+	const metaLine = $derived(
+		[availableSources[currentSourceIndex]?.source_name, episodes[currentEpisodeIndex]?.episode]
+			.filter(Boolean)
+			.join(' · ')
+	);
 
 	$effect(() => {
 		const dialog = dialogEl;
 		if (!dialog) return;
-		const cleanup = enableLightDismissFallback(dialog);
-		return cleanup;
+		return enableLightDismissFallback(dialog);
 	});
 
 	$effect(() => {
 		const dialog = dialogEl;
 		if (!dialog) return;
-		if (show) showDialog(dialog);
-		else hideDialog(dialog);
+		if (show) {
+			showDialog(dialog);
+			/* Park focus on the panel: opening the sheet must not land an Enter key
+			   on 关闭 five pixels later. Tab still reaches every control. */
+			dialog.querySelector<HTMLElement>('[data-panel]')?.focus({ preventScroll: true });
+		} else {
+			hideDialog(dialog);
+		}
 	});
 
-	/* The 选集 pill opens the same sheet, already scrolled to the grid. */
+	/*
+	 * 选集 opens this same sheet already on the grid, with the episode that is
+	 * playing in view — a sixty-episode run must not open at 第1集 and make the
+	 * viewer hunt for their place. Rectangles, not offsetTop: the section's
+	 * offsetParent is the panel, not the scroll body.
+	 */
 	$effect(() => {
 		if (!show) return;
 		const target = section === 'episodes' ? episodesEl : null;
 		void tick().then(() => {
 			if (!bodyEl) return;
-			bodyEl.scrollTop = target ? Math.max(0, target.offsetTop - 8) : 0;
+			if (!target) {
+				bodyEl.scrollTop = 0;
+				return;
+			}
+
+			const bodyBox = bodyEl.getBoundingClientRect();
+			bodyEl.scrollTop += target.getBoundingClientRect().top - bodyBox.top - 12;
+
+			/* Bring the live episode fully into view, with a row of breathing room. */
+			const current = episodesEl?.querySelector<HTMLElement>('[aria-pressed="true"]');
+			if (!current) return;
+			const cellBox = current.getBoundingClientRect();
+			const room = 16;
+			if (cellBox.bottom > bodyBox.bottom - room) {
+				bodyEl.scrollTop += cellBox.bottom - bodyBox.bottom + room;
+			} else if (cellBox.top < bodyBox.top + room) {
+				bodyEl.scrollTop += cellBox.top - bodyBox.top - room;
+			}
 		});
 	});
 </script>
 
 <dialog
 	bind:this={dialogEl}
+	class="sheet flex flex-col overflow-hidden rounded-[18px] p-0"
 	data-sheet="trailing"
 	closedby="any"
 	aria-labelledby="player-settings-title"
 	onclose={onClose}
-	class="m-0 ml-auto h-[var(--app-h)] max-h-none w-[min(22rem,100%)] max-w-none overflow-hidden p-0"
 >
 	<div
-		class="dark flex h-full flex-col border-l border-sep/70 bg-[var(--menu-bg)] text-label backdrop-blur-3xl"
+		class="dark relative flex min-h-0 flex-col bg-[var(--menu-bg)] text-label backdrop-blur-3xl outline-none"
+		data-panel
+		tabindex="-1"
 	>
-		<header class="flex items-center justify-between px-4 pt-4 pb-2">
-			<h2 id="player-settings-title" class="text-[13px] font-semibold text-label">
-				线路与播放设置
-			</h2>
+		<header class="flex items-start gap-3 px-4 pt-4 pb-3">
+			<div class="min-w-0 flex-1">
+				<h2 id="player-settings-title" class="text-[13px] font-semibold text-label">
+					线路与播放设置
+				</h2>
+				{#if metaLine}
+					<p class="mt-0.5 truncate text-[11px] text-label-3">{metaLine}</p>
+				{/if}
+			</div>
 			<button
 				type="button"
-				class="press grid size-7 place-items-center rounded-full text-label-2 transition-colors hover:bg-fill hover:text-label"
+				class="tap press grid size-7 shrink-0 place-items-center rounded-full text-label-2 transition-colors hover:bg-fill hover:text-label"
 				onclick={onClose}
 				aria-label="关闭播放设置"
 			>
@@ -101,45 +151,64 @@
 
 		<div
 			bind:this={bodyEl}
-			class="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 pb-8"
+			class="sheet-body min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 pb-4 outline-none"
+			class:fade-top={bodyEdges.start}
+			class:fade-bottom={bodyEdges.end}
+			use:scrollEdge={{ onchange: (state) => (bodyEdges = state) }}
 		>
-			<section>
-				<h3 class="mb-2 text-[11px] font-semibold text-label-3">播放速度</h3>
-				<div class="grid grid-cols-3 gap-1.5">
-					{#each speedOptions as speed (speed)}
-						<button
-							type="button"
-							aria-pressed={playbackRate === speed}
-							class="press h-8 rounded-[8px] text-[12px] font-medium transition-colors
-								{playbackRate === speed
-								? 'bg-accent text-accent-label'
-								: 'bg-fill text-label-2 hover:bg-fill-2 hover:text-label'}"
-							onclick={() => onPlaybackRateChange(speed)}
-						>
-							{speed === 1 ? '正常' : `${speed}×`}
-						</button>
-					{/each}
-				</div>
+			<section aria-labelledby="player-speed-title">
+				<h3 id="player-speed-title" class="mb-2 text-[11px] font-semibold text-label-3">
+					播放速度
+				</h3>
+				<SegmentedControl
+					label="播放速度"
+					size="sm"
+					class="w-full [&_button]:px-1"
+					options={speeds}
+					value={String(playbackRate)}
+					onchange={(next) => onPlaybackRateChange(Number(next))}
+				/>
 			</section>
 
 			{#if availableSources.length > 0}
-				<section>
-					<h3 class="mb-2 text-[11px] font-semibold text-label-3">线路</h3>
-					<ul class="space-y-1">
+				<!-- Amber marks playback and selection, never a whole block of chrome: the
+				     live line is a tint plus a check, while the episode cell is the one place
+				     the accent is painted solid, because it answers "where am I". -->
+				<section aria-labelledby="player-sources-title">
+					<div class="mb-2 flex items-baseline justify-between">
+						<h3 id="player-sources-title" class="text-[11px] font-semibold text-label-3">线路</h3>
+						<span class="tnum text-[11px] font-normal text-label-3">
+							{availableSources.length} 条
+						</span>
+					</div>
+					<ul
+						class="divide-y divide-sep/60 overflow-hidden rounded-[14px] border border-sep/60 bg-elev/40"
+					>
 						{#each availableSources as source, index (source.source_code)}
 							<li>
 								<button
 									type="button"
 									aria-pressed={index === currentSourceIndex}
 									onclick={() => onSourceChange?.(source)}
-									class="flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[12.5px] transition-colors
+									class="press flex min-h-10 w-full items-center gap-2 px-3.5 text-left transition-colors pointer-coarse:min-h-11
 										{index === currentSourceIndex
-										? 'bg-accent font-medium text-accent-label'
+										? 'bg-accent-soft text-label'
 										: 'text-label-2 hover:bg-fill hover:text-label'}"
 								>
-									<span class="min-w-0 flex-1 truncate">{source.source_name}</span>
+									<span
+										class="min-w-0 flex-1 truncate text-[12.5px] {index === currentSourceIndex
+											? 'font-semibold'
+											: ''}"
+									>
+										{source.source_name}
+									</span>
 									{#if index === currentSourceIndex}
-										<Check size={12} weight="bold" class="text-accent-label" aria-hidden="true" />
+										<Check
+											size={13}
+											weight="bold"
+											class="shrink-0 text-accent-text"
+											aria-hidden="true"
+										/>
 									{/if}
 								</button>
 							</li>
@@ -149,31 +218,94 @@
 			{/if}
 
 			{#if episodes.length > 0}
-				<section bind:this={episodesEl}>
-					<h3
-						class="mb-2 flex items-baseline justify-between text-[11px] font-semibold text-label-3"
-					>
-						<span>选集</span>
-						<span class="tnum font-normal text-label-3">{episodes.length} 集</span>
-					</h3>
-					<div class="grid grid-cols-4 gap-1.5">
-						{#each episodes as episode, index (episode.url)}
-							<button
-								type="button"
-								aria-pressed={index === currentEpisodeIndex}
-								aria-label={`播放 ${episode.episode}`}
-								class="press h-8 truncate rounded-[8px] px-1 text-[11.5px] transition-colors
-									{index === currentEpisodeIndex
-									? 'bg-accent text-accent-label'
-									: 'bg-fill text-label-2 hover:bg-fill-2 hover:text-label'}"
-								onclick={() => onEpisodeSelect(episode, index)}
-							>
-								{episode.episode}
-							</button>
-						{/each}
+				<section bind:this={episodesEl} aria-labelledby="player-episodes-title">
+					<div class="mb-2 flex items-baseline justify-between">
+						<h3 id="player-episodes-title" class="text-[11px] font-semibold text-label-3">选集</h3>
+						<span class="tnum text-[11px] font-normal text-label-3">
+							{episodes.length} 集
+						</span>
+					</div>
+					<div class="rounded-[14px] border border-sep/60 bg-elev/40 p-1.5">
+						<div class="grid grid-cols-4 gap-1">
+							{#each episodes as episode, index (episode.url)}
+								<button
+									type="button"
+									aria-pressed={index === currentEpisodeIndex}
+									aria-label={`播放 ${episode.episode}`}
+									class="press tnum h-9 truncate rounded-[9px] px-1 text-[11.5px] transition-colors pointer-coarse:h-11
+										{index === currentEpisodeIndex
+										? 'bg-accent font-semibold text-accent-label'
+										: 'font-medium text-label-2 hover:bg-fill-2 hover:text-label'}"
+									onclick={() => onEpisodeSelect(episode, index)}
+								>
+									{episode.episode}
+								</button>
+							{/each}
+						</div>
 					</div>
 				</section>
 			{/if}
 		</div>
 	</div>
 </dialog>
+
+<style>
+	/*
+	 * A floating panel, not a plate welded to the window edge: it sits one
+	 * gutter inside the cutout, the rounded corner arc and the safe area, and
+	 * hugs its content so two lines of speed options never leave an empty
+	 * full-height sheet over the film. The menu material and elevation belong
+	 * to the sheet itself, so the ring survives the scroll area inside.
+	 */
+	.sheet {
+		--sheet-top: max(0.75rem, var(--safe-top), var(--corner-safe));
+		--sheet-right: max(0.75rem, var(--safe-right), var(--corner-safe));
+		--sheet-bottom: max(0.75rem, var(--safe-bottom), var(--corner-safe));
+
+		inset: var(--sheet-top) var(--sheet-right) auto auto;
+		margin: 0;
+		height: auto;
+		width: min(23rem, calc(100% - var(--sheet-right) - 0.75rem));
+		max-width: none;
+		max-height: calc(var(--app-h) - var(--sheet-top) - var(--sheet-bottom));
+		background: transparent;
+		box-shadow: var(--elevation-menu);
+	}
+
+	.sheet:modal {
+		overflow: hidden;
+	}
+
+	/*
+	 * Scrolling past 选集 would otherwise slice a row against the header. The
+	 * scroll edge dissolves the first 24px instead — the mask only appears once
+	 * the body has actually scrolled (`scrollEdge`), so a short list keeps a
+	 * clean top.
+	 */
+	.sheet-body.fade-top {
+		-webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 1.5rem);
+		mask-image: linear-gradient(to bottom, transparent 0, #000 1.5rem);
+	}
+
+	.sheet-body.fade-bottom {
+		-webkit-mask-image: linear-gradient(to top, transparent 0, #000 1.5rem);
+		mask-image: linear-gradient(to top, transparent 0, #000 1.5rem);
+	}
+
+	.sheet-body.fade-top.fade-bottom {
+		-webkit-mask-image: linear-gradient(
+			to bottom,
+			transparent 0,
+			#000 1.5rem,
+			#000 calc(100% - 1.5rem),
+			transparent 100%
+		);
+		mask-image: linear-gradient(
+			to bottom,
+			transparent 0,
+			#000 1.5rem,
+			#000 calc(100% - 1.5rem),
+			transparent 100%
+		);
+	}
+</style>

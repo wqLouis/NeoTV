@@ -344,6 +344,13 @@ the search capsule and the circular buttons share one baseline.
   is focused. A second tap on the same half inside 280ms seeks, and puts the
   chrome back exactly as the first tap found it.
 
+  Hiding answers at once; revealing waits out that 280ms window first, so a seek
+  that starts right after a tap never flashes the HUD on its way in — the seek
+  burst is the only thing that answers. A pointer that merely drifts while it
+  clicks (under 6px) never wakes the chrome either, and neither does a touch:
+  only a real move does. That is what keeps a double click on the desktop from
+  calling out the overlay it was not asking for.
+
   The player is the one screen that runs edge-to-edge in landscape, so its
   layers use the same clearance tokens as the rest of the chrome: every floating
   element steps in from `--safe-left/--safe-right` and `--corner-safe`, and the
@@ -364,6 +371,19 @@ the search capsule and the circular buttons share one baseline.
   console log stream instead of a separate overlay. The settings sheet is
   scoped `.dark`: the player is always dark, so its sheet is too, even when the
   system is light.
+
+  That sheet is a floating panel, not a plate welded to the window edge: it is
+  inset from `--safe-top`/`--safe-right`/`--corner-safe`, capped by `--app-h`,
+  and hugs its content, so 播放速度 alone is a small card in the top-right (where
+  the chip that opened it lives) and sixty episodes grow it into a scroller.
+  Inside it reads as three inset lists, not a form: 播放速度 is the
+  `ui/SegmentedControl` capsule, 线路 is a grouped card whose live row carries
+  the accent tint and a check, 选集 is a 4-column grid on one surface whose live
+  cell is the only place the accent is painted solid — it answers "where am I"
+  at a glance. Opening on 选集 scrolls the grid into place with the episode that
+  is playing in view, and the scroll body dissolves its first and last 24px
+  (`mask-image`, driven by `scrollEdge`) instead of slicing a row against the
+  header. Focus lands on the panel, not on 关闭.
 
 - `components/TrafficLights` — real window controls on Windows/Linux, 12px.
   The whole custom chrome is optional: 设置 → 系统窗口装饰 hands the frame back

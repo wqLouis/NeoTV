@@ -243,10 +243,16 @@
 	 * the picture — the transport owns that, and space does it from the keyboard.
 	 * A second tap inside the double-tap window on the same half is a seek, and
 	 * it puts the chrome back the way the first tap found it, so a seek leaves no
-	 * trace on screen. No click timer: the first tap is answered immediately.
+	 * trace on screen.
+	 *
+	 * Hiding answers at once, but revealing waits out the double-tap window first:
+	 * a seek that starts right after a tap must not flash the whole HUD on its way
+	 * in. That delay is the only thing standing between "seek" and "seek + a
+	 * chrome burst nobody asked for".
 	 */
 	const DOUBLE_TAP_MS = 280;
 	let lastTap = { at: 0, x: 0, y: 0, chromeBefore: true };
+	let revealTimer: ReturnType<typeof setTimeout> | null = null;
 
 	function handleSurfaceClick(event: MouseEvent) {
 		if ((event.target as HTMLElement).closest('.player-hud')) return;
@@ -256,9 +262,13 @@
 			Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 90;
 
 		if (doubled) {
-			/* The reveal from the first tap is undone; the seek is the answer. */
+			/* The seek is the answer: drop the reveal the first tap queued, put the
+			   chrome back the way it was found, and let the burst speak alone. */
+			clearTimeout(revealTimer ?? undefined);
+			revealTimer = null;
 			showControls = lastTap.chromeBefore;
 			lastTap = { ...lastTap, at: 0 };
+			pointerMoveAllowedAt = now + 400;
 			const rect = containerEl.getBoundingClientRect();
 			tapSeekBy(event.clientX - rect.left < rect.width / 2 ? 'back' : 'forward');
 			return;
@@ -270,7 +280,36 @@
 			y: event.clientY,
 			chromeBefore: showControls
 		};
-		toggleChrome();
+
+		if (showControls) {
+			toggleChrome();
+			return;
+		}
+
+		clearTimeout(revealTimer ?? undefined);
+		revealTimer = setTimeout(() => {
+			revealTimer = null;
+			if (!showControls) toggleChrome();
+		}, DOUBLE_TAP_MS);
+	}
+
+	/*
+	 * A pointer that only jitters while it clicks must not wake the chrome: a
+	 * double click moves the mouse a pixel or two, and it used to be enough for
+	 * `mousemove` to bring the whole HUD back over the seek it had just answered.
+	 * Real movement still reveals it; a touch drag belongs to the film.
+	 */
+	const POINTER_DRIFT_PX = 6;
+	let lastPointer = { x: Number.NaN, y: Number.NaN };
+	let pointerMoveAllowedAt = 0;
+
+	function handleSurfacePointerMove(event: PointerEvent) {
+		if (event.pointerType === 'touch') return;
+		const drift = Math.hypot(event.clientX - lastPointer.x, event.clientY - lastPointer.y);
+		lastPointer = { x: event.clientX, y: event.clientY };
+		if (Number.isFinite(drift) && drift < POINTER_DRIFT_PX) return;
+		if (performance.now() < pointerMoveAllowedAt) return;
+		showControlsTemporarily();
 	}
 
 	/* Reveal or hide the chrome, and keep the keyboard on the film. */
@@ -693,11 +732,13 @@
 
 		document.addEventListener('fullscreenchange', syncFullscreen);
 
-		if (!isTauri()) return;
-		invoke('preloader_set_max_cache_size', {
-			bytes: settingsStore.preloaderCacheSizeMB * 1024 * 1024
-		});
-		invoke('preloader_set_workers', { count: settingsStore.preloaderWorkerCount });
+		/* The preloader lives in the host; the browser preview plays without it. */
+		if (isTauri()) {
+			void invoke('preloader_set_max_cache_size', {
+				bytes: settingsStore.preloaderCacheSizeMB * 1024 * 1024
+			});
+			void invoke('preloader_set_workers', { count: settingsStore.preloaderWorkerCount });
+		}
 
 		if (type === 'native' && src) {
 			console.log('[HLS] Using native player');
@@ -720,6 +761,7 @@
 		clearTimeout(feedbackTimer ?? undefined);
 		clearTimeout(tapSeekTimer ?? undefined);
 		clearTimeout(waitingTimer ?? undefined);
+		clearTimeout(revealTimer ?? undefined);
 		document.removeEventListener('fullscreenchange', syncFullscreen);
 		if (hls) {
 			hls.destroy();
@@ -872,7 +914,7 @@
 	class="relative h-full w-full bg-black select-none"
 	class:cursor-none={!showControls && playing}
 	bind:this={containerEl}
-	onmousemove={showControlsTemporarily}
+	onpointermove={handleSurfacePointerMove}
 	onclick={handleSurfaceClick}
 	onkeydown={(event) => {
 		/* Enter mirrors the tap; space belongs to the transport (window handler). */
