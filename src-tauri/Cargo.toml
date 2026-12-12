@@ -1,6 +1,6 @@
 [package]
 name = "neotv"
-version = "0.1.3"
+version = "0.1.4"
 description = "NeoTV - Free open-source video streaming app"
 authors = ["wqlouis"]
 license = "Apache-2.0"
