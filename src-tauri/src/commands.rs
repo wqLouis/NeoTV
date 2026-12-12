@@ -7,19 +7,21 @@
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use bytes::Bytes;
 use log::warn;
+use std::collections::HashMap;
 use std::time::Duration;
-use tauri::State;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use tauri::WebviewWindow;
+use tauri::{AppHandle, State};
 use tokio::time::timeout;
 
 use crate::api::{self, HttpRequestOptions, HttpResponse};
 use crate::cache::{self, CacheStats, SpeedTestResult};
 use crate::error::{AppError, HttpError};
 use crate::http;
-use crate::m3u8::{self, MediaInfo};
+use crate::media::downloader::{self, DownloadItem, DownloadRequest};
+use crate::media::m3u8::{self, MediaInfo};
+use crate::media::preloader::PRELOADER;
 use crate::network;
-use crate::preloader::PRELOADER;
 use crate::speedtest;
 use crate::storage::{
     self, FavouriteItem, HistoryItem, PinnedFilter, PinsStorage, SpeedCacheStorage,
@@ -83,10 +85,15 @@ pub fn window_is_maximized(window: WebviewWindow) -> bool {
 #[tauri::command]
 pub async fn make_http_request(options: HttpRequestOptions) -> Result<HttpResponse, HttpError> {
     let url = options.url.clone();
+    /* The cache key is the URL, so only a bodiless `GET` may be served from it:
+    anything else would have to be keyed on its payload too. */
+    let cacheable = is_cacheable_request(&options);
 
-    if let Some(cached) = cache::get(&url).await {
-        if let Some(body) = cached.text() {
-            return Ok(HttpResponse::cached(body.to_owned()));
+    if cacheable {
+        if let Some(cached) = cache::get(&url).await {
+            if let Some(body) = cached.text() {
+                return Ok(HttpResponse::cached(body.to_owned()));
+            }
         }
     }
 
@@ -108,8 +115,14 @@ pub async fn make_http_request(options: HttpRequestOptions) -> Result<HttpRespon
         .cloned()
         .unwrap_or_default();
 
+    /* A cached answer is replayed as `200`, so only a `200` may be stored — and
+    never a stream: media is fetched whole and would bloat both tiers. */
     let is_stream = content_type.starts_with("video/") || content_type.starts_with("audio/");
-    if !is_stream && response.body.len() < MAX_CACHED_BODY_BYTES {
+    if cacheable
+        && response.status == 200
+        && !is_stream
+        && response.body.len() < MAX_CACHED_BODY_BYTES
+    {
         let body = Bytes::from(response.body.clone());
         cache::set(&url, body, content_type, API_CACHE_TTL_SECS).await;
     }
@@ -117,12 +130,24 @@ pub async fn make_http_request(options: HttpRequestOptions) -> Result<HttpRespon
     Ok(response)
 }
 
+/// Whether a request may be answered from — and stored in — the URL-keyed cache.
+///
+/// The caller may opt out (`cache: false`) when it validates the payload itself:
+/// a refusal served as `200` would otherwise sit in both tiers for ten minutes.
+fn is_cacheable_request(options: &HttpRequestOptions) -> bool {
+    options.cache
+        && options
+            .method
+            .as_deref()
+            .is_none_or(|method| method.eq_ignore_ascii_case("GET"))
+}
+
 /// Fetches an image (or any asset) and returns it either as a `data:` URL or as
 /// plain text.
 #[tauri::command]
 pub async fn fetch_url(url: String, referer: Option<String>) -> Result<String, String> {
     if let Some(cached) = cache::get(&url).await {
-        return Ok(data_url(&cached.content_type, &cached.data));
+        return Ok(cached.data_url());
     }
 
     let (data, content_type) = timeout(ASSET_DEADLINE, http::fetch_bytes(&url, referer.as_deref()))
@@ -156,31 +181,65 @@ fn data_url(content_type: &str, data: &[u8]) -> String {
 // HLS
 // ---------------------------------------------------------------------------
 
-#[tauri::command]
-pub async fn fetch_media_url(url: String, ad_filtering: Option<bool>) -> Result<MediaInfo, String> {
-    m3u8::fetch_and_process(&url, ad_filtering.unwrap_or(true))
-        .await
-        .map_err(ipc_message)
+/// The caller's headers when there are any.
+///
+/// An empty map means the same thing as no map: the player always sends the
+/// prop, so an unset one must not turn off the prefetcher.
+fn custom_headers(headers: Option<HashMap<String, String>>) -> Option<HashMap<String, String>> {
+    headers.filter(|headers| !headers.is_empty())
 }
 
 #[tauri::command]
-pub async fn fetch_hls_m3u8(url: String, ad_filtering: Option<bool>) -> Result<String, String> {
-    let content = m3u8::fetch_content(&url, ad_filtering.unwrap_or(true))
-        .await
-        .map_err(ipc_message)?;
+pub async fn fetch_media_url(
+    url: String,
+    ad_filtering: Option<bool>,
+    headers: Option<HashMap<String, String>>,
+) -> Result<MediaInfo, String> {
+    let ad_filtering = ad_filtering.unwrap_or(true);
 
-    PRELOADER.start(&content, &url).await;
+    let info = match custom_headers(headers) {
+        Some(headers) => {
+            m3u8::fetch_and_process_with_headers(&url, ad_filtering, Some(&headers)).await
+        }
+        None => m3u8::fetch_and_process(&url, ad_filtering).await,
+    };
+
+    info.map_err(ipc_message)
+}
+
+#[tauri::command]
+pub async fn fetch_hls_m3u8(
+    url: String,
+    ad_filtering: Option<bool>,
+    headers: Option<HashMap<String, String>>,
+) -> Result<String, String> {
+    let headers = custom_headers(headers);
+    let content =
+        m3u8::fetch_content_with_headers(&url, ad_filtering.unwrap_or(true), headers.as_ref())
+            .await
+            .map_err(ipc_message)?;
+
+    // The prefetcher's cache and workers are keyed by URL alone, so they cannot
+    // carry a rule's headers: those streams are fetched on demand, uncached.
+    if headers.is_none() {
+        PRELOADER.start(&content, &url).await;
+    }
 
     Ok(content)
 }
 
 #[tauri::command]
-pub async fn fetch_hls_segment(url: String) -> Result<Vec<u8>, String> {
-    PRELOADER
-        .get_or_fetch(&url)
-        .await
-        .map(|data| data.to_vec())
-        .map_err(ipc_message)
+pub async fn fetch_hls_segment(
+    url: String,
+    headers: Option<HashMap<String, String>>,
+) -> Result<Vec<u8>, String> {
+    let data = match custom_headers(headers) {
+        Some(headers) => m3u8::fetch_segment_with_headers(&url, Some(&headers)).await,
+        None => PRELOADER.get_or_fetch(&url).await,
+    }
+    .map_err(ipc_message)?;
+
+    Ok(data.to_vec())
 }
 
 #[tauri::command]
@@ -202,6 +261,38 @@ pub fn preloader_stats() -> (usize, usize) {
 #[tauri::command]
 pub fn preloader_set_max_cache_size(bytes: u64) {
     PRELOADER.set_max_cache_size(bytes);
+}
+
+// ---------------------------------------------------------------------------
+// Offline downloads
+// ---------------------------------------------------------------------------
+
+/// Starts downloading a playlist into the viewer's video folder.
+#[tauri::command]
+pub fn download_start(app: AppHandle, request: DownloadRequest) -> DownloadItem {
+    downloader::start(app, request)
+}
+
+/// Every download: the ones running now, then the files already on disk.
+#[tauri::command]
+pub async fn download_list(app: AppHandle) -> Vec<DownloadItem> {
+    downloader::list(&app).await
+}
+
+#[tauri::command]
+pub fn download_cancel(id: String) -> Result<(), String> {
+    downloader::cancel(&id)
+}
+
+#[tauri::command]
+pub async fn download_remove(app: AppHandle, id: String) -> Result<(), String> {
+    downloader::remove(&app, &id).await
+}
+
+/// The folder downloads land in, so a UI can reveal it.
+#[tauri::command]
+pub fn download_directory(app: AppHandle) -> String {
+    downloader::directory(&app).to_string_lossy().into_owned()
 }
 
 // ---------------------------------------------------------------------------
@@ -542,6 +633,89 @@ pub async fn get_gst_libav_status() -> crate::gst_check::GstLibavInfo {
 mod tests {
     use super::*;
 
+    /// Serves one media playlist plus the segment it names, for the prefetcher.
+    async fn spawn_playlist_server() -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        const PLAYLIST: &str = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n\
+                                #EXTINF:4,\nseg1.ts\n#EXT-X-ENDLIST";
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut request = [0u8; 2048];
+                    let read = socket.read(&mut request).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..read]).into_owned();
+                    let path = request.split_whitespace().nth(1).unwrap_or("/");
+
+                    let (content_type, body): (&str, &[u8]) = if path == "/index.m3u8" {
+                        ("application/vnd.apple.mpegurl", PLAYLIST.as_bytes())
+                    } else {
+                        ("video/mp2t", &[0u8; 188])
+                    };
+
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.write_all(body).await;
+                });
+            }
+        });
+
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn playlist_headers_decide_whether_the_prefetcher_runs() {
+        let base = spawn_playlist_server().await;
+        let playlist = format!("{base}/index.m3u8");
+        let segment = format!("{base}/seg1.ts");
+
+        PRELOADER.stop().await;
+
+        /* With headers the playlist is still fetched, but its segments are not
+        prefetched: the prefetcher cannot send the rule's UA and referer. */
+        let headers = HashMap::from([
+            ("user-agent".to_owned(), "KazumiRule/9.0".to_owned()),
+            (
+                "referer".to_owned(),
+                "https://rule.example/play/1".to_owned(),
+            ),
+        ]);
+        let content = fetch_hls_m3u8(playlist.clone(), Some(false), Some(headers))
+            .await
+            .unwrap();
+        assert!(content.contains("seg1.ts"));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            PRELOADER.get_segment(&segment).is_none(),
+            "a header-bound playlist was prefetched"
+        );
+
+        /* Without them, the prefetcher runs exactly as it did before. */
+        let content = fetch_hls_m3u8(playlist, Some(false), None).await.unwrap();
+        assert!(content.contains("seg1.ts"));
+
+        for _ in 0..100 {
+            if PRELOADER.get_segment(&segment).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            PRELOADER.get_segment(&segment).is_some(),
+            "the prefetcher did not start for a headerless playlist"
+        );
+
+        PRELOADER.stop().await;
+    }
+
     #[test]
     fn argb_colours_lose_their_alpha() {
         assert_eq!(argb_to_hex(0xff1a73e8).as_deref(), Some("#1a73e8"));
@@ -553,5 +727,38 @@ mod tests {
         // `getColor` on a missing resource answers 0, which must not become black.
         assert_eq!(argb_to_hex(0), None);
         assert_eq!(argb_to_hex(0x00ff0000), None);
+    }
+
+    fn request(method: Option<&str>) -> HttpRequestOptions {
+        HttpRequestOptions {
+            url: "https://api.example/vod".to_owned(),
+            method: method.map(str::to_owned),
+            headers: None,
+            body: None,
+            timeout_secs: None,
+            cache: true,
+        }
+    }
+
+    #[test]
+    fn only_bodiless_gets_may_use_the_url_keyed_cache() {
+        assert!(is_cacheable_request(&request(None)));
+        assert!(is_cacheable_request(&request(Some("GET"))));
+        assert!(is_cacheable_request(&request(Some("get"))));
+
+        for method in ["POST", "PUT", "PATCH", "DELETE", "HEAD"] {
+            assert!(
+                !is_cacheable_request(&request(Some(method))),
+                "{method} must not be cached under its URL"
+            );
+        }
+    }
+
+    #[test]
+    fn a_caller_that_validates_the_payload_can_refuse_the_cache() {
+        let mut options = request(Some("GET"));
+        options.cache = false;
+
+        assert!(!is_cacheable_request(&options));
     }
 }

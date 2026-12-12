@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html>
+	<head>
+		<title>云解析</title>
+		<meta http-equiv="Content-Type" content="text/html; charset=utf-8" id="8310217971"/>
+		<script type="text/javascript" src="https://p5-tt.byteimg.com/obj/tos-cn-i-jcdsk5yqko/d8d3bdfbb8f547d887d9663b92c7fc0f?global.min.js&v=2026113001"></script>
+		<script>
+		    var Host = document.domain;
+			var Domain = "yyds.wuzhoupai.com";
+			var Api = "https://yyds.wuzhoupai.com:8443";
+			var Ticket = "ed39c93a1ddf6b1632c6a23fef2aa6e0";
+		</script>
+	</head>
+	<body>
+		<div id="loading"></div>
+		<div id="error" style="display:none"></div>
+		<div id="artplayer"></div>
+		<script>
+			(function () {
+				var xhr = new XMLHttpRequest();
+				xhr.open('GET', Api + '/api/get?ticket=' + Ticket, true);
+				xhr.onload = function () {
+					var data = JSON.parse(xhr.responseText);
+					new Artplayer({ container: '#artplayer', url: data.url, type: 'm3u8' });
+				};
+				xhr.send();
+			})();
+		</script>
+	</body>
+</html>

@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8" />
+    <link rel="dns-prefetch" href="https://xcdn.khfed.com">
+    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=0" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1">
+    <link rel="shortcut icon" href="/favicon.ico">
+    <title>芙莉莲 的搜索结果 - AGE动漫</title>
+    <meta name="keywords" content="AGE动漫 芙莉莲 的搜索结果" />
+    <meta name="description" content="AGE动漫 芙莉莲 的搜索结果" />
+    <meta property="og:url" content="https://www.agedm.io/search" />
+    <meta property="og:site_name" content="AGE动漫" />
+    <meta property="og:title" content="搜索结果 - AGE动漫" />
+    <meta property="og:description" content="Age动漫搜索结果" />
+    <meta property="agefans:pageType" content="search" />
+    <meta property="agefans:subPageType" content="main" />
+    <link rel="stylesheet" href="https://nim.nosdn.127.net/MTAxMTAwMg==/bmltYV8zMTk1MDc3Nzk4MDFfMTc1NzY4NDQ1NjE0NV8zM2VmZGJhZi0yOWVkLTQ0YTEtOTgwZi04NmU1NWMwMzdmNjE=?bootstrap.min.css">
+    <link rel="stylesheet" href="https://nim.nosdn.127.net/MTAxMTAwMg==/bmltYV8zMTk1MjYwMTUwODNfMTc1NDI3MTkzNTc1MF8yNGMzY2M1Ny01MTBjLTRkYjUtOWY2OC0zNjZjYjJmNzNiMWQ=?bootstrap-icons.css">
+    <link rel="stylesheet" href="https://cdn.xmfxgjzx.com/age/statics/css/main.css?v=2026082402">
+    
+    
+</head>
+<body>
+    <header class="head_content_wrapper p-3 bg-dark text-white sticky-top">
+        <div class="container xcontainer">
+            <div class="d-flex flex-wrap align-items-center justify-content-center justify-content-lg-start">
+                <a href="/" class="d-flex align-items-center mb-2 mb-lg-0 text-white text-decoration-none"><img src="https://cdn.xmfxgjzx.com/age/statics/images/logo.png?v=2026082402" height="38" /></a>
+                <ul class="head-nav nav col-12 col-lg-auto me-lg-auto mb-2 justify-content-center mb-md-0 ml-2">
+                    <li><a href="/" class="nav-link ">首页</a></li>
+                    <li><a href="/catalog/all-all-all-all-all-time-1" class="nav-link ">目录</a></li>
+                    <li><a href="/update" class="nav-link ">一周更新</a></li>
+                    <li><a href="/rank" class="nav-link ">排行榜</a></li>
+                    <li><a href="https://www.ageapp.app?ref=ageweb" class="nav-link nav-download-link" target="_blank"><i class="bi bi-download"></i> 客户端下载</a></li>
+                </ul>
+                <form class="col-12 col-lg-auto mb-3 mb-lg-0 me-lg-3 search-form" onsubmit="return $('#query').val().length > 0;" action="/search" method="GET">
+                    <div class="input-group">
+                        <input name="query" id="query" type="search" class="form-control form-control-sm form-control-dark" placeholder="输入番名搜索" maxlength="8" value="芙莉莲">
+                        <button class="btn btn-sm btn-outline-secondary" type="submit" id="button-addon2"><i class="bi bi-search"></i></button>
+                    </div>
+                </form>
+                <div class="text-end">
+                    <div class="btn-group history_link_wrapper">
+                        <button type="button" class="btn btn-danger btn-sm dropdown-toggle history_link" data-bs-toggle="dropdown"><i class="bi bi-clock-history"></i></button>
+                        <ul id="history_link_dom" class="dropdown-menu dropdown-menu-end"><li class="dropdown-item history_link_item align-middle">暂无历史数据</li></ul>
+                    </div>
+                    <a id="userAvatar" class="user_avatar_link" href="http://www.agedm.io/my/collects"><img class="user_avatar rounded-circle" src="https://cdn.xmfxgjzx.com/age/statics/images/avatar.jpg?v=2026082402" /></a>
+                    <button id="btnLogAndReg" type="button" class="btn btn-sm btn-danger">登录 <span>|</span> 注册</button>
+                </div>
+            </div>
+        </div>
+    </header>
+    <div class="modal fade login_modal" id="loginModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-sm">
+            <div class="modal-content">
+                <form action="#" method="post" id="loginForm" class="login_form" data-action="login">
+                    <div class="modal-header">
+                        <h1 class="modal-title"><span id="log-btn-label" class="switch-btn active">登录</span> <span class="line"><span></span></span> <span id="reg-btn-label" class="switch-btn">注册</span></h1>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div class="row g-3 align-items-center">
+                            <div class="input-group flex-nowrap">
+                                <span class="input-group-text" id="form-username">用户名</span>
+                                <input type="text" id="form-username-input" name="form-username" class="form-control" placeholder="16个字符内的字母、数字或符号">
+                            </div>
+                            <div class="input-group flex-nowrap">
+                                <span class="input-group-text" id="form-password">密码</span>
+                                <input type="password" name="form-password" class="form-control" placeholder="8-32位字母、数字或符号">
+                            </div>
+                            <div class="input-group flex-nowrap" id="input-repassword-group" style="display:none;">
+                                <span class="input-group-text" id="form-repassword">重复密码</span>
+                                <input type="password" name="form-repassword" class="form-control" placeholder="请再次输入密码">
+                            </div>
+                            <div class="input-group">
+                                <span class="input-group-text" id="form-captcha">验证码</span>
+                                <input type="text" name="form-captcha" class="form-control" maxlength="4"  placeholder="点击获取">
+                                <img id="captcha-Image" class="captcha-image" data-url="http://www.agedm.io/v2/captcha" />
+                            </div>
+                        </div>
+                        <div class="tips success mt-2">密码修改成功</div>
+                    </div>
+                    <div class="modal-footer justify-content-center">
+                        <button type="submit" id="btnLoginAndReg" class="btn btn-sm btn-danger btn-login">提交</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+    <div class="body_content_wrapper pb-2">
+        <div class="container xcontainer">
+            <section class="bg-dark rounded-3 g-0 p-3 text-white">
+                <div id="search_results_wrapper">
+                    <h6 class="search_keywords">关键词 <span class="text-danger">芙莉莲</span> 搜索结果如下，共 <span class="text-danger">2</span> 条记录</h6>
+                    <div id="cata_video_list" class="row">
+                        <div class="col-md-12">
+                            <div class="card cata_video_item py-4">
+                            <div class="d-flex">
+                                <div class="video_cover">
+                                    <div class="video_cover_wrapper">
+                                        <a href="http://www.agedm.io/detail/20260029" class="d-block" title="葬送的芙莉莲 第二季"><img class="video_thumbs lazyload" src="https://p1.bdxiguaimg.com/origin/137860000e3053288f11f" data-original="https://gimg4.baidu.com/gimg/app=2001&amp;n=0&amp;g=0n&amp;fmt=jpeg&amp;src=https%3A%2F%2Fcdn.aqdstatic.com%3A966%2Fage%2Fcovers%2F20260029.jpg" alt="葬送的芙莉莲 第二季"></a>
+                                        <span class="video_play_status rounded text-truncate">第10集(完结)</span>
+                                    </div>
+                                </div>
+                                <div class="card-body">
+                                    <h5 class="card-title"><a href="http://www.agedm.io/detail/20260029">葬送的芙莉莲 第二季</a></h5>
+                                    <div class="video_detail_info"><span>动画种类：</span>TV</div><div class="video_detail_info"><span>原版名称：</span>葬送のフリーレン 第2期</div><div class="video_detail_info"><span>其他名称：</span>暂缺</div><div class="video_detail_info"><span>首播时间：</span>2026-01-16</div><div class="video_detail_info"><span>播放状态：</span>完结</div><div class="video_detail_info"><span>原作：</span>山田鐘人・アベツカサ</div><div class="video_detail_info"><span>剧情类型：</span>冒险 奇幻</div><div class="video_detail_info"><span>制作公司：</span>MADHOUSE</div><div class="video_detail_info desc"><span>简介：</span>芙莉莲是一位千年精灵魔法使，曾与勇者辛美尔一同击败魔王。在见证辛美尔寿终正寝后，她踏上理解人类心灵的旅程，与魔法使菲伦、战士休塔尔克结伴前往灵魂安眠之地奥伊伦。这段旅途充满温馨日常与激烈战斗，每个瞬间都在三人之间筑起无可替代的羁绊。</div>
+                                    <div class="video_btns">
+                                        <a href="http://www.agedm.io/detail/20260029" class="btn btn-sm btn-secondary me-2">资源详情</a>
+                                        <a href="http://www.agedm.io/play/20260029/1/1" class="btn btn-sm btn-danger">在线播放</a>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="card cata_video_item py-4">
+                            <div class="d-flex">
+                                <div class="video_cover">
+                                    <div class="video_cover_wrapper">
+                                        <a href="http://www.agedm.io/detail/20230207" class="d-block" title="葬送的芙莉莲"><img class="video_thumbs lazyload" src="https://p1.bdxiguaimg.com/origin/137860000e3053288f11f" data-original="https://gimg2.baidu.com/gimg/app=2001&amp;n=0&amp;g=0n&amp;fmt=jpeg&amp;src=https%3A%2F%2Fcdn.aqdstatic.com%3A966%2Fage%2Fcovers%2F20230207.jpg" alt="葬送的芙莉莲"></a>
+                                        <span class="video_play_status rounded text-truncate">第28集(完结)</span>
+                                    </div>
+                                </div>
+                                <div class="card-body">
+                                    <h5 class="card-title"><a href="http://www.agedm.io/detail/20230207">葬送的芙莉莲</a></h5>
+                                    <div class="video_detail_info"><span>动画种类：</span>TV</div><div class="video_detail_info"><span>原版名称：</span>葬送のフリーレン</div><div class="video_detail_info"><span>其他名称：</span>Frieren: Beyond Journey&#039;s End</div><div class="video_detail_info"><span>首播时间：</span>2023-09-29</div><div class="video_detail_info"><span>播放状态：</span>完结</div><div class="video_detail_info"><span>原作：</span>山田鐘人・アベツカサ</div><div class="video_detail_info"><span>剧情类型：</span>冒险 奇幻</div><div class="video_detail_info"><span>制作公司：</span>MADHOUSE</div><div class="video_detail_info desc"><span>简介：</span>魔法使芙莉莲与勇者辛美尔等人在长达10年的冒险中打败了魔王，给世界带来了和平。作为一个活了一千多年的精灵，芙莉莲约定将与辛美尔等人再会，自己则先独自旅行。五十年后，芙莉莲拜访了辛美尔，但辛美尔已经老了，生命已所剩无几。之后，芙莉莲目睹了辛美尔的死亡，她也猛地意识到自己从未“了解人类”，并后悔不已，因此她踏上了“为了了解人类”的旅途。在那段旅途中，她邂逅了各种各样的人，经历了各种各样的事。</div>
+                                    <div class="video_btns">
+                                        <a href="http://www.agedm.io/detail/20230207" class="btn btn-sm btn-secondary me-2">资源详情</a>
+                                        <a href="http://www.agedm.io/play/20230207/1/1" class="btn btn-sm btn-danger">在线播放</a>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        </div>
+                    </div>
+                                        
+                </div>
+            </section>
+
+        </div>
+    </div>
+    
+    
+    
+    
+    <div class="side-tools"><div id="side-tools-gototop" class="side-tools-item side-tools-gototop"></div></div>
+    <div class="foot_content_wrapper pb-3">
+        <div class="container">
+            <div class="rounded-3 g-0 px-3">
+                <p>本网站 AGE动漫 提供的资源均系收集于各大视频网站，本网站只提供web页面服务，并不提供影片资源存储，也不参与录制、上传</p>
+                <p>若本站收录的节目无意侵犯了贵司版权，请给我们来信 agefans#gmail.com（#更换为@），我们会及时处理和回复，谢谢！</p>
+                <p>Copyright &copy; 2025 <i class="bi bi-heart-fill text-danger"></i> AGE动漫</p>
+            </div>
+        </div>
+    </div>
+    
+</body>
+</html>

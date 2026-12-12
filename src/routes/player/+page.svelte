@@ -9,6 +9,8 @@
 	import { setImmersive, setOrientation } from '#lib/utils/system-insets';
 	import { settingsStore } from '#lib/stores/settings.svelte';
 	import { historyStore } from '#lib/stores/history.svelte';
+	import { downloadsStore } from '#lib/stores/downloads.svelte';
+	import { downloadErrorMessage } from '#lib/api/downloads';
 	import { parsePlayUrl, getVideoDetail } from '#lib/api/search';
 	import VideoPlayer from '#lib/components/VideoPlayer.svelte';
 	import VideoSourceOverlay from '#lib/components/VideoSourceOverlay.svelte';
@@ -97,6 +99,55 @@
 	}
 
 	let unlistenBackButton: UnlistenFn | null = null;
+
+	/*
+	 * Downloading an episode asks the Rust walker to fetch the same playlist the
+	 * player is already reading, so the address handed over is the episode's
+	 * own — before `fetch_media_url` rewrote it — with the source list and the
+	 * fragment stripped exactly as the player strips them.
+	 */
+	const downloadUrl = $derived.by(() => {
+		const raw = episodes[currentEpisodeIndex]?.url ?? page.url.searchParams.get('url') ?? '';
+		return raw.split('$$$')[0].split('#')[0].trim();
+	});
+	const canDownload = $derived(isTauri() && /m3u8/i.test(downloadUrl));
+	const downloadCurrent = $derived(
+		downloadsStore.find({
+			title,
+			source: page.url.searchParams.get('source'),
+			episode: episodes[currentEpisodeIndex]?.episode ?? null
+		})
+	);
+	let downloadBusy = $state(false);
+
+	async function downloadEpisode() {
+		/* Already queued, running or on disk: the chip is a way to the list, not a
+		   second copy of the same episode. */
+		if (downloadCurrent) {
+			goto(resolve('/downloads'));
+			return;
+		}
+		if (downloadBusy || !canDownload) return;
+		downloadBusy = true;
+		try {
+			await downloadsStore.start({
+				url: downloadUrl,
+				title: title || '未命名影片',
+				source: page.url.searchParams.get('source') ?? undefined,
+				cover: cover || undefined,
+				episode: episodes[currentEpisodeIndex]?.episode
+			});
+			toast.success('已加入下载', {
+				description: episodes[currentEpisodeIndex]?.episode,
+				action: { label: '查看', onClick: () => goto(resolve('/downloads')) }
+			});
+		} catch (e) {
+			console.error('[Player] download_start failed:', e);
+			toast.error('无法开始下载', { description: downloadErrorMessage(e) });
+		} finally {
+			downloadBusy = false;
+		}
+	}
 
 	async function loadVideoDetail() {
 		const params = page.url.searchParams;
@@ -238,6 +289,10 @@
 				availableSources = [];
 			}
 		}
+
+		/* One snapshot, no polling: the player only needs to know whether this
+		   episode is already in the folder. */
+		void downloadsStore.ensureLoaded();
 
 		if (isTauri()) {
 			unlistenBackButton = await listen('navigate', () => {
@@ -423,6 +478,8 @@
 			onReturn={goBack}
 			{availableSources}
 			onSourceChange={handleSourceChange}
+			onDownload={canDownload ? downloadEpisode : undefined}
+			downloadStarted={Boolean(downloadCurrent)}
 		/>
 	{:else if showSourceOverlay && overlaySubject}
 		<div class="h-full w-full"></div>

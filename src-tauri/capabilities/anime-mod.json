@@ -1,0 +1,18 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "anime-mod",
+	"description": "Anime mod: lets the invisible media-probe webview emit its report event (core:event) while it sniffs the episode page.",
+	"windows": [
+		"main",
+		"anime-probe-*"
+	],
+	"remote": {
+		"urls": [
+			"http://*:*/*",
+			"https://*:*/*"
+		]
+	},
+	"permissions": [
+		"core:default"
+	]
+}

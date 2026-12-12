@@ -1,0 +1,1235 @@
+//! Offline downloads.
+//!
+//! One download is a media playlist walked once, segment by segment, into a
+//! single MP4 that lands in the viewer's own Videos folder — not in an app
+//! sandbox, so the file is theirs to move, copy or play anywhere. Segments are
+//! fetched through the same [`http`] client the player uses (host-specific
+//! headers keep working), decrypted here when the playlist asks for AES-128, and
+//! remuxed by [`crate::media::remux`] when the source is MPEG-TS.
+//!
+//! Progress lives in this process — an atomic counter per download — and is
+//! published through the OS integration each platform understands: a progress
+//! bar on the window (taskbar on Windows, Dock on macOS, launcher on Linux) and
+//! a notification when the file is ready. Everything a download list needs is
+//! written to a sidecar next to the file, so the list survives restarts and
+//! stays readable if the folder is copied elsewhere.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufReader, BufWriter};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, LazyLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use aes::Aes128;
+use bytes::Bytes;
+use cbc::cipher::{block_padding::NoPadding, BlockDecryptMut, KeyIvInit};
+use log::{info, warn};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tauri::window::{ProgressBarState, ProgressBarStatus};
+use tauri::{AppHandle, Manager};
+use tauri_plugin_notification::{NotificationExt, PermissionState};
+use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::task::JoinSet;
+
+use crate::http;
+use crate::media::m3u8::{self, DownloadPlan, PlanSegment, SegmentKey};
+use crate::media::remux;
+
+/// Segments fetched ahead of the writer: enough to hide a slow request without
+/// opening a dozen connections to hosts that dislike it.
+const FETCH_WINDOW: usize = 4;
+/// Folder created inside the viewer's video directory.
+const FOLDER: &str = "NeoTV";
+/// Longest file stem kept from a title, in characters.
+const MAX_STEM_CHARS: usize = 80;
+/// Sidecar extension; the media file beside it is always `.mp4`.
+const SIDECAR_EXTENSION: &str = "json";
+
+type Aes128CbcDec = cbc::Decryptor<Aes128>;
+
+/// What a download is asked to fetch, as the frontend hands it over.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DownloadRequest {
+    /// Media playlist. Query strings and fragments are kept intact.
+    pub url: String,
+    pub title: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub cover: Option<String>,
+    /// Episode label, e.g. `第01集`; omitted for films.
+    #[serde(default)]
+    pub episode: Option<String>,
+}
+
+/// Where a download stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DownloadState {
+    Queued,
+    Downloading,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl DownloadState {
+    fn code(self) -> u8 {
+        match self {
+            Self::Queued => 0,
+            Self::Downloading => 1,
+            Self::Completed => 2,
+            Self::Failed => 3,
+            Self::Cancelled => 4,
+        }
+    }
+
+    fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::Downloading,
+            2 => Self::Completed,
+            3 => Self::Failed,
+            4 => Self::Cancelled,
+            _ => Self::Queued,
+        }
+    }
+
+    fn is_running(self) -> bool {
+        matches!(self, Self::Queued | Self::Downloading)
+    }
+}
+
+/// One entry of the download list. This is also the sidecar format, so a
+/// finished download can be listed from disk alone.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadItem {
+    pub id: String,
+    /// The playlist this file came from — kept so a failed download can be
+    /// started again later without going back through playback.
+    pub url: String,
+    pub title: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub cover: Option<String>,
+    #[serde(default)]
+    pub episode: Option<String>,
+    /// Absolute path of the finished media file; empty until it exists.
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub duration: Option<f64>,
+    pub state: DownloadState,
+    /// 0.0 – 1.0.
+    #[serde(default)]
+    pub progress: f32,
+    #[serde(default)]
+    pub segments_done: u64,
+    #[serde(default)]
+    pub segments_total: u64,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub created_at: u64,
+}
+
+/// A download in flight. Progress is read without locking, so polling the list
+/// never waits on the writer.
+pub struct Task {
+    id: String,
+    app: AppHandle,
+    request: DownloadRequest,
+    state: AtomicU8,
+    done: AtomicU64,
+    total: AtomicU64,
+    bytes: AtomicU64,
+    cancel: AtomicBool,
+    error: Mutex<Option<String>>,
+    path: Mutex<Option<PathBuf>>,
+    duration: Mutex<Option<f64>>,
+    created_at: u64,
+}
+
+/// Every download this process knows about, finished or not.
+static TASKS: LazyLock<Mutex<BTreeMap<String, Arc<Task>>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+/// Last percentage pushed to the OS progress bar, so whole percents only.
+static REPORTED: Mutex<Option<u64>> = Mutex::new(None);
+
+/// The folder downloads are written to: `…/Videos/NeoTV`, `…/Movies/NeoTV` on
+/// macOS, or the app's own data directory when the platform has no video folder.
+pub fn directory(app: &AppHandle) -> PathBuf {
+    match app.path().video_dir().ok().or_else(dirs::video_dir) {
+        Some(base) => base.join(FOLDER),
+        None => app
+            .path()
+            .app_data_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("downloads"),
+    }
+}
+
+/// Registers a download and starts it. The returned item is the queue entry; the
+/// file appears when the task finishes.
+pub fn start(app: AppHandle, request: DownloadRequest) -> DownloadItem {
+    /* The same episode asked for twice would fetch it twice and write two
+    files; hand back the download already in flight instead. */
+    let existing = TASKS
+        .lock()
+        .values()
+        .find(|task| {
+            DownloadState::from_code(task.state.load(Ordering::Relaxed)).is_running()
+                && same_download(&task.request, &request)
+        })
+        .map(snapshot);
+
+    if let Some(item) = existing {
+        return item;
+    }
+
+    let task = Arc::new(Task {
+        id: new_id(&request),
+        app: app.clone(),
+        request: request.clone(),
+        state: AtomicU8::new(DownloadState::Queued.code()),
+        done: AtomicU64::new(0),
+        total: AtomicU64::new(0),
+        bytes: AtomicU64::new(0),
+        cancel: AtomicBool::new(false),
+        error: Mutex::new(None),
+        path: Mutex::new(None),
+        duration: Mutex::new(None),
+        created_at: now_secs(),
+    });
+
+    let item = snapshot(&task);
+    TASKS.lock().insert(task.id.clone(), Arc::clone(&task));
+
+    let root = directory(&app);
+    let worker = Arc::clone(&task);
+
+    tauri::async_runtime::spawn(async move {
+        let outcome = run(&worker, &root).await;
+        finish(&worker, outcome);
+    });
+
+    item
+}
+
+/// Every known download: the ones in flight, then whatever the folder holds.
+/// Finished entries come from their sidecars, so they survive a restart.
+pub async fn list(app: &AppHandle) -> Vec<DownloadItem> {
+    let mut items: Vec<DownloadItem> = TASKS.lock().values().map(snapshot).collect();
+
+    let known: HashSet<String> = items.iter().map(|item| item.id.clone()).collect();
+    let root = directory(app);
+
+    for item in read_sidecars(&root).await {
+        if !known.contains(&item.id) {
+            items.push(item);
+        }
+    }
+
+    items.sort_by_key(|item| std::cmp::Reverse(item.created_at));
+    items
+}
+
+/// Asks a running download to stop. The task removes its partial file.
+pub fn cancel(id: &str) -> Result<(), String> {
+    let task = TASKS
+        .lock()
+        .get(id)
+        .cloned()
+        .ok_or_else(|| "没有这个下载".to_owned())?;
+
+    if !DownloadState::from_code(task.state.load(Ordering::Relaxed)).is_running() {
+        return Err("下载已结束".to_owned());
+    }
+
+    task.cancel.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Deletes a download: the media file, its sidecar and the list entry.
+pub async fn remove(app: &AppHandle, id: &str) -> Result<(), String> {
+    {
+        let mut tasks = TASKS.lock();
+
+        if let Some(task) = tasks.get(id) {
+            if DownloadState::from_code(task.state.load(Ordering::Relaxed)).is_running() {
+                return Err("请先取消这个下载".to_owned());
+            }
+            tasks.remove(id);
+        }
+    }
+
+    let root = directory(app);
+    let entry = read_sidecars(&root)
+        .await
+        .into_iter()
+        .find(|item| item.id == id);
+
+    if let Some(entry) = entry {
+        remove_files(Path::new(&entry.path)).await;
+    }
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The download itself
+// ---------------------------------------------------------------------------
+
+async fn run(task: &Arc<Task>, root: &Path) -> Result<PathBuf, String> {
+    set_state(task, DownloadState::Downloading);
+
+    tokio::fs::create_dir_all(root)
+        .await
+        .map_err(|err| format!("无法创建下载目录 {}: {err}", root.display()))?;
+
+    let plan = prepare_plan(&task.request.url).await?;
+    task.total
+        .store(plan.segments.len() as u64, Ordering::Relaxed);
+    *task.duration.lock() = Some(plan.duration());
+
+    let stem = unique_stem(root, &file_stem(&task.request)).await;
+    let target = root.join(format!("{stem}.mp4"));
+    *task.path.lock() = Some(target.clone());
+
+    let keys = resolve_keys(&plan).await?;
+    let source = walk_plan(task, &plan, &keys, root, &stem).await?;
+    task.cancel_check()?;
+
+    match source {
+        Source::FragmentedMp4(part) => {
+            tokio::fs::rename(&part, &target)
+                .await
+                .map_err(|err| format!("无法保存 {}: {err}", target.display()))?;
+        }
+        Source::TransportStream(part) => {
+            /* Remuxing has no meaningful percentage, so the bar goes
+            indeterminate rather than sitting at 100% while it works. */
+            show_indeterminate(&task.app);
+            let mp4 = root.join(format!("{stem}.mp4.part"));
+            let (source_file, out_file) = (part.clone(), mp4.clone());
+
+            /* Remuxing a feature-length file is CPU work; keep it off the
+            runtime that serves the UI. */
+            tokio::task::spawn_blocking(move || remux_file(&source_file, &out_file))
+                .await
+                .map_err(|err| format!("转封装线程失败: {err}"))??;
+            let _ = tokio::fs::remove_file(&part).await;
+            tokio::fs::rename(&mp4, &target)
+                .await
+                .map_err(|err| format!("无法保存 {}: {err}", target.display()))?;
+        }
+    }
+
+    Ok(target)
+}
+
+/// The intermediate the segments were written to, and how to turn it into an MP4.
+enum Source {
+    /// Byte stream already an MP4: init segment plus fragments concatenate.
+    FragmentedMp4(PathBuf),
+    /// MPEG-TS that [`crate::media::remux`] still has to mux.
+    TransportStream(PathBuf),
+}
+
+/// Fetches the playlist with advert segments already removed, and flattens it.
+async fn prepare_plan(url: &str) -> Result<DownloadPlan, String> {
+    let clean = url.split('#').next().unwrap_or(url).trim().to_owned();
+    let content = m3u8::fetch_content(&clean, true)
+        .await
+        .map_err(|err| format!("无法解析播放列表: {err}"))?;
+
+    let plan = m3u8::download_plan(&content);
+
+    if plan.segments.is_empty() {
+        return Err("播放列表里没有可下载的片段".to_owned());
+    }
+    if plan.fragmented_ranges {
+        return Err("该片源按字节范围切片，暂不支持下载".to_owned());
+    }
+
+    Ok(plan)
+}
+
+/// Fetches every distinct AES-128 key once and returns them by URI.
+async fn resolve_keys(plan: &DownloadPlan) -> Result<HashMap<String, Vec<u8>>, String> {
+    let mut keys = HashMap::new();
+
+    for key in plan
+        .segments
+        .iter()
+        .filter_map(|segment| segment.key.as_ref())
+    {
+        if keys.contains_key(&key.uri) {
+            continue;
+        }
+
+        let (data, _) = http::fetch_bytes(&key.uri, None)
+            .await
+            .map_err(|err| format!("无法获取解密密钥: {err}"))?;
+
+        if data.len() != 16 {
+            return Err(format!("解密密钥长度异常（{} 字节）", data.len()));
+        }
+
+        keys.insert(key.uri.clone(), data.to_vec());
+    }
+
+    Ok(keys)
+}
+
+/// Walks the plan into one file, reporting progress as it goes.
+async fn walk_plan(
+    task: &Arc<Task>,
+    plan: &DownloadPlan,
+    keys: &HashMap<String, Vec<u8>>,
+    root: &Path,
+    stem: &str,
+) -> Result<Source, String> {
+    let fragmented = plan.init.is_some();
+    let part = root.join(match fragmented {
+        true => format!("{stem}.mp4.part"),
+        false => format!("{stem}.ts.part"),
+    });
+
+    let file = tokio::fs::File::create(&part)
+        .await
+        .map_err(|err| format!("无法写入 {}: {err}", part.display()))?;
+    let mut sink = tokio::io::BufWriter::with_capacity(1 << 20, file);
+
+    if let Some(init) = &plan.init {
+        let (data, _) = http::fetch_bytes(init, None)
+            .await
+            .map_err(|err| format!("无法获取初始化片段: {err}"))?;
+        sink.write_all(&data)
+            .await
+            .map_err(|err| format!("写入失败: {err}"))?;
+    }
+
+    write_segments(
+        plan,
+        keys,
+        &mut sink,
+        || task.cancel.load(Ordering::Relaxed),
+        |written| {
+            task.bytes.fetch_add(written as u64, Ordering::Relaxed);
+            task.done.fetch_add(1, Ordering::Relaxed);
+            report_progress(task);
+        },
+    )
+    .await?;
+
+    sink.flush()
+        .await
+        .map_err(|err| format!("写入失败: {err}"))?;
+    drop(sink);
+    task.cancel_check()?;
+
+    info!(
+        "Wrote {} segments to {}",
+        plan.segments.len(),
+        part.display()
+    );
+
+    Ok(match fragmented {
+        true => Source::FragmentedMp4(part),
+        false => Source::TransportStream(part),
+    })
+}
+
+/// Walks a plan into `sink`, in playlist order, fetching ahead by
+/// [`FETCH_WINDOW`] and decrypting as it goes.
+///
+/// Split from [`walk_plan`] so the fetch order, the decryption and the
+/// cancel/progress wiring can be exercised without a Tauri application around
+/// them.
+async fn write_segments<W, Cancelled, Segment>(
+    plan: &DownloadPlan,
+    keys: &HashMap<String, Vec<u8>>,
+    sink: &mut W,
+    cancelled: Cancelled,
+    mut on_segment: Segment,
+) -> Result<usize, String>
+where
+    W: AsyncWrite + Unpin,
+    Cancelled: Fn() -> bool,
+    Segment: FnMut(usize),
+{
+    let mut queue: JoinSet<(usize, Result<Bytes, String>)> = JoinSet::new();
+    let mut fetched: BTreeMap<usize, Bytes> = BTreeMap::new();
+    let mut next_fetch = 0usize;
+    let mut next_write = 0usize;
+
+    loop {
+        if cancelled() {
+            return Err("已取消".to_owned());
+        }
+
+        while next_fetch < plan.segments.len() && queue.len() < FETCH_WINDOW {
+            let index = next_fetch;
+            let uri = plan.segments[index].uri.clone();
+            let decrypt = decryptor(&plan.segments[index], keys);
+
+            queue.spawn(async move {
+                let data = http::fetch_bytes(&uri, None).await;
+                let data = match data {
+                    Ok((bytes, _content_type)) => bytes,
+                    Err(err) => return (index, Err(format!("无法获取片段: {err}"))),
+                };
+
+                (
+                    index,
+                    match decrypt {
+                        Some((key, iv)) => decrypt_segment(&data, &key, &iv),
+                        None => Ok(data),
+                    },
+                )
+            });
+
+            next_fetch += 1;
+        }
+
+        let Some(joined) = queue.join_next().await else {
+            break;
+        };
+
+        let (index, bytes) = joined.map_err(|err| format!("下载线程失败: {err}"))?;
+        fetched.insert(index, bytes?);
+
+        while let Some(data) = fetched.remove(&next_write) {
+            if cancelled() {
+                return Err("已取消".to_owned());
+            }
+
+            sink.write_all(&data)
+                .await
+                .map_err(|err| format!("写入失败: {err}"))?;
+            next_write += 1;
+            on_segment(data.len());
+        }
+    }
+
+    Ok(next_write)
+}
+
+/// Key material for a segment, when it is encrypted.
+fn decryptor(
+    segment: &PlanSegment,
+    keys: &HashMap<String, Vec<u8>>,
+) -> Option<([u8; 16], [u8; 16])> {
+    let SegmentKey { uri, iv } = segment.key.as_ref()?;
+    let key: [u8; 16] = keys.get(uri)?.as_slice().try_into().ok()?;
+    Some((key, *iv))
+}
+
+/// `AES-128` segments are CBC-encrypted and padded to the block size. The
+/// padding is stripped when it is well formed and left alone when the host got
+/// it wrong — a few trailing bytes are better than a refused download.
+fn decrypt_segment(data: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Result<Bytes, String> {
+    if !data.len().is_multiple_of(16) {
+        return Err(format!("加密片段长度不是 16 的倍数（{} 字节）", data.len()));
+    }
+
+    let mut buffer = data.to_vec();
+    let plain = Aes128CbcDec::new(key.into(), iv.into())
+        .decrypt_padded_mut::<NoPadding>(&mut buffer)
+        .map_err(|err| format!("解密失败: {err}"))?;
+
+    let keep = strip_pkcs7(plain).len();
+    Ok(Bytes::copy_from_slice(&plain[..keep]))
+}
+
+/// Length of the payload once valid PKCS#7 padding is removed.
+fn strip_pkcs7(data: &[u8]) -> &[u8] {
+    let Some(&pad) = data.last() else {
+        return data;
+    };
+    let pad = pad as usize;
+
+    if pad == 0 || pad > 16 || pad > data.len() {
+        return data;
+    }
+
+    match data[data.len() - pad..]
+        .iter()
+        .all(|&byte| byte as usize == pad)
+    {
+        true => &data[..data.len() - pad],
+        false => data,
+    }
+}
+
+fn remux_file(ts: &Path, mp4: &Path) -> Result<(), String> {
+    let input = File::open(ts).map_err(|err| format!("无法读取 {}: {err}", ts.display()))?;
+    let output = File::create(mp4).map_err(|err| format!("无法写入 {}: {err}", mp4.display()))?;
+
+    let stats = remux::ts_to_mp4(BufReader::new(input), BufWriter::new(output))
+        .map_err(|err| format!("转封装失败: {err}"))?;
+
+    info!(
+        "Remuxed {:.1}s ({} video / {} audio frames) into {}",
+        stats.duration_secs,
+        stats.video_frames,
+        stats.audio_frames,
+        mp4.display()
+    );
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Finishing touches: state, list entry, notification, OS progress
+// ---------------------------------------------------------------------------
+
+fn finish(task: &Arc<Task>, outcome: Result<PathBuf, String>) {
+    match outcome {
+        Ok(path) => {
+            set_state(task, DownloadState::Completed);
+            task.done
+                .store(task.total.load(Ordering::Relaxed), Ordering::Relaxed);
+
+            let mut item = snapshot(task);
+            item.size = std::fs::metadata(&path)
+                .map(|meta| meta.len())
+                .unwrap_or(item.size);
+
+            if let Err(err) = write_sidecar_blocking(&path, &item) {
+                warn!("Cannot write sidecar for {}: {err}", path.display());
+            }
+
+            notify(
+                &task.app,
+                "下载完成",
+                &format!("{} 已保存到 {}", task.request.title, path.display()),
+            );
+        }
+        Err(err) => {
+            let cancelled = task.cancel.load(Ordering::Relaxed);
+            set_state(
+                task,
+                match cancelled {
+                    true => DownloadState::Cancelled,
+                    false => DownloadState::Failed,
+                },
+            );
+            *task.error.lock() = Some(err.clone());
+            warn!("Download {} stopped: {err}", task.id);
+
+            match cancelled {
+                true => notify(&task.app, "下载已取消", &task.request.title),
+                false => notify(
+                    &task.app,
+                    "下载失败",
+                    &format!("{}：{err}", task.request.title),
+                ),
+            }
+
+            cleanup_partials(task);
+        }
+    }
+
+    /* Another download may still be running; only clear the bar when none is. */
+    let running = TASKS
+        .lock()
+        .values()
+        .any(|task| DownloadState::from_code(task.state.load(Ordering::Relaxed)).is_running());
+
+    if running {
+        REPORTED.lock().take();
+    } else {
+        hide_progress_bar(&task.app);
+    }
+}
+
+/// Removes whatever a failed task left in the download folder.
+fn cleanup_partials(task: &Arc<Task>) {
+    let Some(target) = task.path.lock().clone() else {
+        return;
+    };
+
+    let parts = [
+        target.with_extension("mp4.part"),
+        target.with_extension("ts.part"),
+    ];
+
+    tauri::async_runtime::spawn(async move {
+        for file in parts {
+            let _ = tokio::fs::remove_file(&file).await;
+        }
+    });
+}
+
+fn snapshot(task: &Arc<Task>) -> DownloadItem {
+    let total = task.total.load(Ordering::Relaxed);
+    let done = task.done.load(Ordering::Relaxed);
+    let state = DownloadState::from_code(task.state.load(Ordering::Relaxed));
+
+    DownloadItem {
+        id: task.id.clone(),
+        url: task.request.url.clone(),
+        title: task.request.title.clone(),
+        source: task.request.source.clone(),
+        cover: task.request.cover.clone(),
+        episode: task.request.episode.clone(),
+        path: match state {
+            DownloadState::Completed => task
+                .path
+                .lock()
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            _ => String::new(),
+        },
+        size: task.bytes.load(Ordering::Relaxed),
+        duration: *task.duration.lock(),
+        state,
+        progress: match total {
+            0 => 0.0,
+            _ => (done as f32 / total as f32).clamp(0.0, 1.0),
+        },
+        segments_done: done,
+        segments_total: total,
+        error: task.error.lock().clone(),
+        created_at: task.created_at,
+    }
+}
+
+impl Task {
+    fn cancel_check(&self) -> Result<(), String> {
+        match self.cancel.load(Ordering::Relaxed) {
+            true => Err("已取消".to_owned()),
+            false => Ok(()),
+        }
+    }
+}
+
+fn set_state(task: &Arc<Task>, state: DownloadState) {
+    task.state.store(state.code(), Ordering::Relaxed);
+}
+
+/// Publishes progress to the window's progress bar as one percentage across
+/// every running download, so the bar does not flicker between tasks.
+fn report_progress(task: &Arc<Task>) {
+    let (done, total) = TASKS
+        .lock()
+        .values()
+        .filter(|known| {
+            DownloadState::from_code(known.state.load(Ordering::Relaxed))
+                == DownloadState::Downloading
+        })
+        .fold((0u64, 0u64), |(done, total), known| {
+            (
+                done + known.done.load(Ordering::Relaxed),
+                total + known.total.load(Ordering::Relaxed),
+            )
+        });
+
+    if total == 0 {
+        return;
+    }
+
+    let percent = (done.saturating_mul(100) / total).min(100);
+
+    {
+        let mut reported = REPORTED.lock();
+        if *reported == Some(percent) {
+            return;
+        }
+        *reported = Some(percent);
+    }
+
+    if let Some(window) = task.app.get_webview_window("main") {
+        let _ = window.set_progress_bar(ProgressBarState {
+            status: Some(ProgressBarStatus::Normal),
+            progress: Some(percent),
+        });
+    }
+}
+
+fn show_indeterminate(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_progress_bar(ProgressBarState {
+            status: Some(ProgressBarStatus::Indeterminate),
+            progress: None,
+        });
+    }
+}
+
+fn hide_progress_bar(app: &AppHandle) {
+    REPORTED.lock().take();
+
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_progress_bar(ProgressBarState {
+            status: Some(ProgressBarStatus::None),
+            progress: None,
+        });
+    }
+}
+
+fn notify(app: &AppHandle, title: &str, body: &str) {
+    let notifications = app.notification();
+
+    /* Desktop grants this; Android asks the viewer the first time, which is the
+    only moment a download notification is worth interrupting them for. */
+    if !matches!(
+        notifications.permission_state(),
+        Ok(PermissionState::Granted)
+    ) {
+        let _ = notifications.request_permission();
+    }
+
+    if let Err(err) = notifications.builder().title(title).body(body).show() {
+        /* A denied permission must not fail the download. */
+        warn!("Cannot show notification: {err}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Folder inventory
+// ---------------------------------------------------------------------------
+
+async fn read_sidecars(root: &Path) -> Vec<DownloadItem> {
+    let mut items = Vec::new();
+    let Ok(mut entries) = tokio::fs::read_dir(root).await else {
+        return items;
+    };
+
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+
+        if path.extension().and_then(|ext| ext.to_str()) != Some(SIDECAR_EXTENSION) {
+            continue;
+        }
+
+        let Ok(text) = tokio::fs::read_to_string(&path).await else {
+            continue;
+        };
+        let Ok(mut item) = serde_json::from_str::<DownloadItem>(&text) else {
+            continue;
+        };
+
+        /* A sidecar whose media file is gone is not a download any more. */
+        let Ok(meta) = tokio::fs::metadata(&item.path).await else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+
+        item.size = meta.len();
+        item.progress = 1.0;
+        item.state = DownloadState::Completed;
+        items.push(item);
+    }
+
+    items
+}
+
+fn write_sidecar_blocking(media: &Path, item: &DownloadItem) -> Result<(), String> {
+    let sidecar = media.with_extension(SIDECAR_EXTENSION);
+    let json =
+        serde_json::to_string_pretty(item).map_err(|err| format!("无法序列化列表项: {err}"))?;
+
+    std::fs::write(&sidecar, json).map_err(|err| format!("无法写入 {}: {err}", sidecar.display()))
+}
+
+async fn remove_files(media: &Path) {
+    let _ = tokio::fs::remove_file(media).await;
+    let _ = tokio::fs::remove_file(media.with_extension(SIDECAR_EXTENSION)).await;
+}
+
+/// Title (and episode) reduced to something every filesystem accepts.
+fn file_stem(request: &DownloadRequest) -> String {
+    let title = sanitize(&request.title);
+
+    let stem = match &request.episode {
+        Some(episode) if !episode.trim().is_empty() && !request.title.contains(episode.trim()) => {
+            format!("{title} - {}", sanitize(episode))
+        }
+        _ => title,
+    };
+
+    match stem.is_empty() {
+        true => "NeoTV 下载".to_owned(),
+        false => stem,
+    }
+}
+
+fn sanitize(text: &str) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|character| match character {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => ' ',
+            character if character.is_control() => ' ',
+            character => character,
+        })
+        .collect();
+
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim_matches(['.', ' ']).to_owned();
+
+    trimmed.chars().take(MAX_STEM_CHARS).collect()
+}
+
+/// Appends ` (2)`, ` (3)` … until the name is free; the sidecar counts as taken,
+/// so a finished download is never overwritten.
+async fn unique_stem(root: &Path, stem: &str) -> String {
+    let mut candidate = stem.to_owned();
+    let mut index = 2;
+
+    while exists(root, &candidate).await {
+        candidate = format!("{stem} ({index})");
+        index += 1;
+    }
+
+    candidate
+}
+
+async fn exists(root: &Path, stem: &str) -> bool {
+    tokio::fs::metadata(root.join(format!("{stem}.mp4")))
+        .await
+        .is_ok()
+        || tokio::fs::metadata(root.join(format!("{stem}.{SIDECAR_EXTENSION}")))
+            .await
+            .is_ok()
+}
+
+/// Whether two requests are for the same episode. The URL carries the source's
+/// identity; the title and episode label decide the file name.
+fn same_download(left: &DownloadRequest, right: &DownloadRequest) -> bool {
+    left.url == right.url && left.title == right.title && left.episode == right.episode
+}
+
+fn new_id(request: &DownloadRequest) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(request.url.as_bytes());
+    hasher.update(request.title.as_bytes());
+    hasher.update(now_nanos().to_be_bytes());
+
+    hex::encode(&hasher.finalize()[..8])
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+fn now_nanos() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A short H.264/AAC transport stream, or `None` when ffmpeg is missing.
+    fn sample_ts() -> Option<Vec<u8>> {
+        let output = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:rate=25",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=44100",
+                "-t",
+                "2",
+                "-c:v",
+                "libx264",
+                "-bf",
+                "2",
+                "-c:a",
+                "aac",
+                "-f",
+                "mpegts",
+                "pipe:1",
+            ])
+            .output()
+            .ok()?;
+
+        (output.status.success() && !output.stdout.is_empty()).then_some(output.stdout)
+    }
+
+    /// Serves byte routes on a throwaway port for the duration of the test.
+    async fn serve(routes: Vec<(String, Vec<u8>)>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let routes = Arc::new(routes);
+
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let routes = Arc::clone(&routes);
+                tokio::spawn(async move {
+                    let mut request = [0u8; 2048];
+                    let read = socket.read(&mut request).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..read]).into_owned();
+                    let path = request.split_whitespace().nth(1).unwrap_or("/");
+
+                    let body = routes
+                        .iter()
+                        .find(|(route, _)| route == path)
+                        .map(|(_, body)| body.clone())
+                        .unwrap_or_default();
+
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(header.as_bytes()).await;
+                    let _ = socket.write_all(&body).await;
+                });
+            }
+        });
+
+        format!("http://{addr}")
+    }
+
+    /// AES-128-CBC with the PKCS#7 padding HLS hosts apply.
+    fn seal(data: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Vec<u8> {
+        use cbc::cipher::BlockEncryptMut;
+
+        let pad = 16 - data.len() % 16;
+        let mut buffer = data.to_vec();
+        buffer.resize(buffer.len() + pad, pad as u8);
+        let len = buffer.len();
+
+        cbc::Encryptor::<Aes128>::new(key.into(), iv.into())
+            .encrypt_padded_mut::<NoPadding>(&mut buffer, len)
+            .unwrap()
+            .to_vec()
+    }
+
+    /// The whole download path: playlist in, decrypted MPEG-TS out, MP4 on disk.
+    #[tokio::test]
+    async fn a_sealed_playlist_walks_into_a_playable_mp4() {
+        let Some(ts) = sample_ts() else {
+            return;
+        };
+
+        let key = [7u8; 16];
+        let packets = ts.len() / 188;
+        let per_segment = packets / 3;
+
+        let mut plain = Vec::new();
+        let mut routes: Vec<(String, Vec<u8>)> = vec![(
+            "/index.m3u8".to_owned(),
+            b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n\
+              #EXT-X-KEY:METHOD=AES-128,URI=\"/key\"\n\
+              #EXTINF:0.67,\n/s0.ts\n#EXTINF:0.67,\n/s1.ts\n#EXTINF:0.66,\n/s2.ts\n\
+              #EXT-X-ENDLIST\n"
+                .to_vec(),
+        )];
+        routes.push(("/key".to_owned(), key.to_vec()));
+
+        for index in 0..3 {
+            let start = index * per_segment * 188;
+            let end = match index {
+                2 => ts.len(),
+                _ => (index + 1) * per_segment * 188,
+            };
+            let segment = &ts[start..end];
+            plain.extend_from_slice(segment);
+
+            let mut iv = [0u8; 16];
+            iv[15] = index as u8;
+            routes.push((format!("/s{index}.ts"), seal(segment, &key, &iv)));
+        }
+
+        let base = serve(routes).await;
+        let content = m3u8::fetch_content(&format!("{base}/index.m3u8"), true)
+            .await
+            .unwrap();
+        let plan = m3u8::download_plan(&content);
+        assert_eq!(plan.segments.len(), 3);
+        let keys = resolve_keys(&plan).await.unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let ts_path = dir.path().join("download.ts");
+        let mp4_path = dir.path().join("download.mp4");
+
+        let mut sink = tokio::io::BufWriter::new(tokio::fs::File::create(&ts_path).await.unwrap());
+        let written = write_segments(&plan, &keys, &mut sink, || false, |_| {})
+            .await
+            .unwrap();
+        sink.flush().await.unwrap();
+        drop(sink);
+
+        assert_eq!(written, 3);
+        let downloaded = std::fs::read(&ts_path).unwrap();
+        assert_eq!(
+            downloaded, plain,
+            "decrypted segments must match the source"
+        );
+
+        let mut out = std::fs::File::create(&mp4_path).unwrap();
+        remux::ts_to_mp4(std::io::Cursor::new(&downloaded), &mut out).unwrap();
+        out.sync_all().unwrap();
+        drop(out);
+
+        let probe = std::process::Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_name",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(&mp4_path)
+            .output()
+            .unwrap();
+        let codecs = String::from_utf8_lossy(&probe.stdout);
+        assert!(codecs.contains("h264"), "unexpected codecs: {codecs}");
+        assert!(codecs.contains("aac"), "unexpected codecs: {codecs}");
+
+        let decode = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&mp4_path)
+            .args(["-f", "null", "-"])
+            .output()
+            .unwrap();
+        assert!(
+            decode.stderr.is_empty(),
+            "ffmpeg complained: {}",
+            String::from_utf8_lossy(&decode.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_walk_stops_before_writing_anything() {
+        let routes = vec![(
+            "/index.m3u8".to_owned(),
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n/s0.ts\n".to_vec(),
+        )];
+        let base = serve(routes).await;
+        let content = m3u8::fetch_content(&format!("{base}/index.m3u8"), true)
+            .await
+            .unwrap();
+        let plan = m3u8::download_plan(&content);
+
+        let mut sink =
+            tokio::io::BufWriter::new(tempfile::tempfile().map(tokio::fs::File::from_std).unwrap());
+        let result = write_segments(&plan, &HashMap::new(), &mut sink, || true, |_| {}).await;
+
+        assert_eq!(result, Err("已取消".to_owned()));
+        drop(sink);
+    }
+
+    fn request(title: &str, url: &str, episode: Option<&str>) -> DownloadRequest {
+        DownloadRequest {
+            url: url.to_owned(),
+            title: title.to_owned(),
+            source: Some("ffzy".to_owned()),
+            cover: None,
+            episode: episode.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn the_same_episode_is_one_download() {
+        let first = request("狂飙", "https://cdn/a/index.m3u8", Some("第01集"));
+        assert!(same_download(&first, &first.clone()));
+
+        /* A different line for the same episode is a different file. */
+        assert!(!same_download(
+            &first,
+            &request("狂飙", "https://cdn/b/index.m3u8", Some("第01集"))
+        ));
+        /* And so is the next episode of the same line. */
+        assert!(!same_download(
+            &first,
+            &request("狂飙", "https://cdn/a/index.m3u8", Some("第02集"))
+        ));
+    }
+
+    #[test]
+    fn titles_lose_what_filesystems_refuse() {
+        assert_eq!(
+            sanitize(" 流浪地球: 2 / 导演剪辑版 "),
+            "流浪地球 2 导演剪辑版"
+        );
+        assert_eq!(sanitize("a\u{0}b"), "a b");
+        assert_eq!(sanitize("..."), "");
+    }
+
+    #[test]
+    fn long_titles_are_cut_by_characters_not_bytes() {
+        let stem = sanitize(&"流".repeat(200));
+        assert_eq!(stem.chars().count(), MAX_STEM_CHARS);
+    }
+
+    #[test]
+    fn an_episode_is_part_of_the_file_name_only_once() {
+        let request = DownloadRequest {
+            url: "https://cdn.example/x/index.m3u8".to_owned(),
+            title: "狂飙 第01集".to_owned(),
+            source: None,
+            cover: None,
+            episode: Some("第01集".to_owned()),
+        };
+        assert_eq!(file_stem(&request), "狂飙 第01集");
+
+        let film = DownloadRequest {
+            episode: None,
+            ..request
+        };
+        assert_eq!(file_stem(&film), "狂飙 第01集");
+    }
+
+    #[test]
+    fn pkcs7_padding_is_stripped_when_it_is_valid() {
+        let mut data = vec![7u8; 32];
+        data[28..].fill(4);
+        assert_eq!(strip_pkcs7(&data).len(), 28);
+
+        /* A block of zeroes is not padding. */
+        assert_eq!(strip_pkcs7(&[0u8; 16]).len(), 16);
+        /* A bogus length is not padding either. */
+        assert_eq!(strip_pkcs7(&[1u8, 2, 3, 17]).len(), 4);
+    }
+
+    #[test]
+    fn an_aes_segment_round_trips() {
+        use cbc::cipher::BlockEncryptMut;
+
+        let key = [9u8; 16];
+        let iv = [3u8; 16];
+        /* 52 bytes of payload plus 12 bytes of padding: a whole number of AES
+        blocks, the way a segment arrives from the host. */
+        let mut payload = vec![42u8; 48];
+        payload.extend_from_slice(&[12u8; 4]);
+        let expected = payload.clone();
+
+        payload.resize(payload.len() + 16 - payload.len() % 16, 12);
+        let plain_len = payload.len();
+        let sealed = cbc::Encryptor::<Aes128>::new(&key.into(), &iv.into())
+            .encrypt_padded_mut::<NoPadding>(&mut payload, plain_len)
+            .unwrap()
+            .to_vec();
+        payload.clear();
+
+        let opened = decrypt_segment(&sealed, &key, &iv).unwrap();
+        assert_eq!(&opened[..], &expected[..]);
+    }
+}

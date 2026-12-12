@@ -1,5 +1,6 @@
 import {
 	DOUBAN_NEW_SEARCH_API_BASE,
+	DOUBAN_SEARCH_SUBJECTS_BASE,
 	DOUBAN_CHART_TOP_LIST_BASE,
 	DOUBAN_TAGS_BASE,
 	DOUBAN_CHART_GENRE_IDS
@@ -33,6 +34,118 @@ const API_CACHE_MS = 10 * 60 * 1000;
    so a page reaches its error state instead of loading forever. */
 const ATTEMPT_TIMEOUT_MS = 12_000;
 const ATTEMPTS = 2;
+/* Rows the catalogue returns per page when no count is sent. The fallback asks
+   for the same, so an offset means the same thing on either endpoint. */
+const PAGE_SIZE = 20;
+/* Only validated answers are cached, and only here. The Rust response cache is
+   keyed on the URL alone and cannot tell a real answer from Douban's refusal
+   envelope, so API traffic bypasses it (see `fetchDoubanData`). */
+const CACHE_PREFIX = 'douban_api_cache_v2:';
+const CACHE_MAX_ENTRIES = 40;
+
+/** Douban refused the request, or answered with something else entirely. */
+export class DoubanError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'DoubanError';
+	}
+}
+
+/** Answers arrive as `{ timestamp, data }` under a per-URL key. */
+interface CacheEntry {
+	timestamp: number;
+	data: unknown;
+}
+
+function cacheGet(url: string): unknown | undefined {
+	if (typeof localStorage === 'undefined') return undefined;
+	try {
+		const raw = localStorage.getItem(CACHE_PREFIX + url);
+		if (!raw) return undefined;
+		const entry = JSON.parse(raw) as CacheEntry;
+		if (typeof entry?.timestamp !== 'number' || Date.now() - entry.timestamp >= API_CACHE_MS) {
+			localStorage.removeItem(CACHE_PREFIX + url);
+			return undefined;
+		}
+		return entry.data;
+	} catch {
+		return undefined;
+	}
+}
+
+function cacheSet(url: string, data: unknown): void {
+	if (typeof localStorage === 'undefined') return;
+	try {
+		localStorage.setItem(CACHE_PREFIX + url, JSON.stringify({ timestamp: Date.now(), data }));
+		pruneCache();
+	} catch (error) {
+		console.warn('[Douban] Failed to cache response:', error);
+	}
+}
+
+/** Drops expired answers, then the oldest ones once the cap is exceeded. */
+function pruneCache(): void {
+	/* Snapshot first: `removeItem` shifts the indices under a live loop. */
+	const keys: string[] = [];
+	for (let index = 0; index < localStorage.length; index++) {
+		const key = localStorage.key(index);
+		if (key?.startsWith(CACHE_PREFIX)) keys.push(key);
+	}
+
+	const live: { key: string; timestamp: number }[] = [];
+	for (const key of keys) {
+		try {
+			const entry = JSON.parse(localStorage.getItem(key) ?? '') as CacheEntry;
+			if (typeof entry?.timestamp !== 'number' || Date.now() - entry.timestamp >= API_CACHE_MS) {
+				localStorage.removeItem(key);
+				continue;
+			}
+			live.push({ key, timestamp: entry.timestamp });
+		} catch {
+			localStorage.removeItem(key);
+		}
+	}
+
+	live.sort((left, right) => left.timestamp - right.timestamp);
+	for (const entry of live.slice(0, Math.max(0, live.length - CACHE_MAX_ENTRIES))) {
+		localStorage.removeItem(entry.key);
+	}
+}
+
+/**
+ * Douban refuses a request with an HTTP `200` carrying `{"r":1,"msg":
+ * "检测到有异常请求从您的IP发出，请登录再试!"}`. A `2xx` is therefore not proof of an
+ * answer, and one stored in the cache would keep the catalogue empty long after
+ * the block lifted.
+ */
+function refusal(data: unknown): string | null {
+	if (!data || typeof data !== 'object' || !('r' in data)) return null;
+	const code = Number((data as { r?: unknown }).r);
+	if (!Number.isFinite(code) || code === 0) return null;
+	const message = (data as { msg?: unknown }).msg;
+	return typeof message === 'string' && message.trim() ? message : 'Douban refused the request';
+}
+
+/** Whether a payload carries what its endpoint promises. */
+type PayloadCheck = (data: unknown) => boolean;
+
+const hasSubjects: PayloadCheck = (data) =>
+	Array.isArray(data) ||
+	Array.isArray((data as DoubanResponse | undefined)?.subjects) ||
+	Array.isArray((data as DoubanResponse | undefined)?.data);
+
+const hasTags: PayloadCheck = (data) => Array.isArray((data as DoubanResponse | undefined)?.tags);
+
+/**
+ * `new_search_subjects` answers with `{ data }`, `search_subjects` with
+ * `{ subjects }`, `chart/top_list` with a bare array. Normalise the three here so
+ * callers do not each carry the quirk.
+ */
+function subjectsOf(data: unknown): DoubanSubject[] {
+	if (Array.isArray(data)) return data as DoubanSubject[];
+	const envelope = data as DoubanResponse | undefined;
+	return envelope?.subjects ?? envelope?.data ?? [];
+}
 
 /**
  * Browser-only fallback: outside Tauri there is no Rust HTTP client, so route the
@@ -44,19 +157,9 @@ async function devProxyResult(url: string): Promise<{ status: number; body: stri
 	return { status: response.status, body: await response.text() };
 }
 
-async function fetchDoubanData<T = DoubanResponse>(url: string): Promise<T> {
-	const cacheKey = `douban_api_cache_${url}`;
-
-	if (typeof sessionStorage !== 'undefined') {
-		try {
-			const cached = JSON.parse(sessionStorage.getItem(cacheKey) || '{}');
-			if (cached?.timestamp && Date.now() - cached.timestamp < API_CACHE_MS) {
-				return cached.data as T;
-			}
-		} catch {
-			sessionStorage.removeItem(cacheKey);
-		}
-	}
+async function fetchDoubanData<T = DoubanResponse>(url: string, expect: PayloadCheck): Promise<T> {
+	const cached = cacheGet(url);
+	if (cached !== undefined) return cached as T;
 
 	const headers = {
 		'User-Agent':
@@ -66,40 +169,48 @@ async function fetchDoubanData<T = DoubanResponse>(url: string): Promise<T> {
 		'Accept-Language': 'zh-CN,zh;q=0.9'
 	};
 
+	let lastError = '';
+
 	for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
 		try {
 			const { invoke, isTauri } = await import('@tauri-apps/api/core');
 			const request = isTauri()
 				? invoke<{ status: number; body: string }>('make_http_request', {
-						options: { url, method: 'GET', headers, timeout_secs: ATTEMPT_TIMEOUT_MS / 1000 }
+						options: {
+							url,
+							method: 'GET',
+							headers,
+							timeout_secs: ATTEMPT_TIMEOUT_MS / 1000,
+							/* The caller validates the payload, so the backend must not
+							   store a body it cannot judge (a refusal is a 200). */
+							cache: false
+						}
 					})
 				: devProxyResult(url);
 			const result = await withDeadline(request, ATTEMPT_TIMEOUT_MS + 3_000);
 
-			if (result.status >= 200 && result.status < 300) {
-				const jsonData = JSON.parse(result.body);
-				if (url.startsWith(DOUBAN_NEW_SEARCH_API_BASE) && jsonData.data?.length) {
-					jsonData.subjects = jsonData.data;
+			if (result.status < 200 || result.status >= 300) {
+				lastError = `HTTP ${result.status}`;
+			} else {
+				const parsed: unknown = JSON.parse(result.body);
+				const refused = refusal(parsed);
+				if (refused) {
+					lastError = refused;
+				} else if (!expect(parsed)) {
+					lastError = `unexpected payload from ${new URL(url).pathname}`;
+				} else {
+					cacheSet(url, parsed);
+					return parsed as T;
 				}
-				if (typeof sessionStorage !== 'undefined') {
-					try {
-						sessionStorage.setItem(
-							cacheKey,
-							JSON.stringify({ timestamp: Date.now(), data: jsonData })
-						);
-					} catch (error) {
-						console.warn('[Douban] Failed to cache response:', error);
-					}
-				}
-				return jsonData as T;
 			}
 		} catch (error) {
-			console.warn('[Douban] Request attempt failed:', error);
+			lastError = error instanceof Error ? error.message : String(error);
 		}
 		if (attempt < ATTEMPTS - 1) await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
 	}
 
-	return { subjects: [] } as T;
+	console.warn(`[Douban] ${url} unavailable: ${lastError || 'no response'}`);
+	throw new DoubanError(lastError || 'Douban did not answer');
 }
 
 export async function fetchDoubanChart(
@@ -110,15 +221,20 @@ export async function fetchDoubanChart(
 	if (!genreId) return [];
 
 	const url = `${DOUBAN_CHART_TOP_LIST_BASE}?type=${genreId}&interval_id=100:90&action=&start=${start}&limit=${limit}`;
-	const data = await fetchDoubanData(url);
-
-	const result = Array.isArray(data) ? data : data.subjects || [];
-	return result.map(normalizeSubject);
+	try {
+		return subjectsOf(await fetchDoubanData(url, hasSubjects)).map(normalizeSubject);
+	} catch {
+		return [];
+	}
 }
 
 export async function fetchDoubanTags(type: 'movie' | 'tv' = 'movie'): Promise<string[]> {
-	const data = await fetchDoubanData(`${DOUBAN_TAGS_BASE}?type=${type}`);
-	return data.tags || [];
+	try {
+		const data = await fetchDoubanData<DoubanResponse>(`${DOUBAN_TAGS_BASE}?type=${type}`, hasTags);
+		return data.tags ?? [];
+	} catch {
+		return [];
+	}
 }
 
 /**
@@ -151,6 +267,12 @@ function normalizeSubject(item: DoubanSubject): DoubanSubject {
  * answers with films. TV listings come from `searchSubjects` (below) instead,
  * which is why callers must branch on kind rather than trusting this endpoint's
  * `type` parameter.
+ *
+ * It is also the endpoint Douban now guards: on a busy or shared address it
+ * answers `200 {"r":1,"msg":"检测到有异常请求…"}` instead of rows (see
+ * `fetchDoubanData`). The catalogue endpoint below is still served, but knows
+ * only a single `tag`, so the fallback ranks the filters and drops the rest —
+ * a degraded grid instead of an error screen.
  */
 export async function searchDouban(params: {
 	sort?: string;
@@ -161,17 +283,86 @@ export async function searchDouban(params: {
 	countries?: string;
 	type?: 'movie' | 'tv';
 }): Promise<DoubanSubject[]> {
-	const query = new URLSearchParams();
-	if (params.sort) query.set('sort', params.sort);
-	if (params.range) query.set('range', params.range);
-	if (params.tags) query.set('tags', params.tags);
-	if (params.start) query.set('start', String(params.start));
-	if (params.genres) query.set('genres', params.genres);
-	if (params.countries) query.set('countries', params.countries);
-	if (params.type) query.set('type', params.type);
+	if (Date.now() >= catalogueDownUntil) {
+		const query = new URLSearchParams();
+		if (params.sort) query.set('sort', params.sort);
+		if (params.range) query.set('range', params.range);
+		if (params.tags) query.set('tags', params.tags);
+		if (params.start) query.set('start', String(params.start));
+		if (params.genres) query.set('genres', params.genres);
+		if (params.countries) query.set('countries', params.countries);
+		if (params.type) query.set('type', params.type);
 
-	const data = await fetchDoubanData(`${DOUBAN_NEW_SEARCH_API_BASE}?${query}`);
-	return (data.subjects || []).map(normalizeSubject);
+		try {
+			const data = await fetchDoubanData<DoubanResponse>(
+				`${DOUBAN_NEW_SEARCH_API_BASE}?${query}`,
+				hasSubjects
+			);
+			return subjectsOf(data).map(normalizeSubject);
+		} catch (error) {
+			catalogueDownUntil = Date.now() + CATALOGUE_RETRY_MS;
+			noteDegraded(error);
+		}
+	}
+
+	const data = await fetchDoubanData<DoubanResponse>(fallbackUrl(params), hasSubjects);
+	return subjectsOf(data).map(normalizeSubject);
+}
+
+/* A refusal covers the whole address for minutes at a time, so one probe per
+   filter is enough: later pages of the same browse go straight to the fallback. */
+const CATALOGUE_RETRY_MS = 2 * 60 * 1000;
+let catalogueDownUntil = 0;
+let degradationNoticed = false;
+
+function noteDegraded(error: unknown): void {
+	if (degradationNoticed) return;
+	degradationNoticed = true;
+	console.warn('[Douban] 目录接口被限流，改用标签浏览（筛选会降级）:', error);
+}
+
+/**
+ * The fallback query. `search_subjects` takes one `tag` and no score range, so
+ * the requested filters are ranked and everything past the first is dropped:
+ *
+ * - a country tag comes first: Douban lists every region the UI offers
+ * - then the genre tag
+ * - then 豆瓣高分, when the score floor is 8 or better
+ * - then 热门
+ *
+ * `recommend` is ignored for genre tags (it answers with no rows at all), so a
+ * genre browse keeps the `time` order instead.
+ */
+function fallbackUrl(params: {
+	sort?: string;
+	range?: string;
+	genres?: string;
+	countries?: string;
+	start?: number;
+	type?: 'movie' | 'tv';
+}): string {
+	const genre = params.genres && params.genres in DOUBAN_CHART_GENRE_IDS ? params.genres : '';
+	const floor = Number((params.range ?? '').split(',')[0]);
+	const highScore = Number.isFinite(floor) && floor >= 8;
+	const tag = params.countries || genre || (highScore ? '豆瓣高分' : '热门');
+	const sort =
+		params.sort === 'S'
+			? 'rank'
+			: params.sort === 'R'
+				? 'time'
+				: genre && !params.countries
+					? 'time'
+					: 'recommend';
+
+	const query = new URLSearchParams({
+		type: params.type ?? 'movie',
+		tag,
+		sort,
+		page_limit: String(PAGE_SIZE),
+		page_start: String(params.start ?? 0)
+	});
+
+	return `${DOUBAN_SEARCH_SUBJECTS_BASE}?${query}`;
 }
 
 export async function searchSubjects(params: {
@@ -189,8 +380,11 @@ export async function searchSubjects(params: {
 		page_start: String(params.page_start ?? 0)
 	});
 
-	const data = await fetchDoubanData(`https://movie.douban.com/j/search_subjects?${query}`);
-	const subjects: DoubanSubject[] = data?.subjects || [];
+	const data = await fetchDoubanData<DoubanResponse>(
+		`${DOUBAN_SEARCH_SUBJECTS_BASE}?${query}`,
+		hasSubjects
+	);
+	const subjects = subjectsOf(data);
 
 	return subjects.map((item) => {
 		const raw = item as unknown as Record<string, unknown>;
@@ -227,8 +421,11 @@ export async function fetchDoubanTVByTag(
 	});
 	if (sort) query.set('sort', sort);
 
-	const data = await fetchDoubanData(`https://movie.douban.com/j/search_subjects?${query}`);
-	const subjects: DoubanSubject[] = data?.subjects || [];
+	const data = await fetchDoubanData<DoubanResponse>(
+		`${DOUBAN_SEARCH_SUBJECTS_BASE}?${query}`,
+		hasSubjects
+	);
+	const subjects = subjectsOf(data);
 
 	return subjects.map((item) => {
 		const raw = item as unknown as Record<string, unknown>;
@@ -268,10 +465,20 @@ export interface DoubanAbstract {
  * key: it carries the metadata the list APIs omit. Absent = degrade quietly.
  */
 export async function fetchSubjectAbstract(id: string): Promise<DoubanAbstract | null> {
-	const data = await fetchDoubanData<{
+	type AbstractResponse = {
 		r?: number | string;
 		subject?: Record<string, unknown> & { short_comment?: { content?: string; author?: string } };
-	}>(`https://movie.douban.com/j/subject_abstract?subject_id=${encodeURIComponent(id)}`);
+	};
+
+	let data: AbstractResponse;
+	try {
+		data = await fetchDoubanData<AbstractResponse>(
+			`https://movie.douban.com/j/subject_abstract?subject_id=${encodeURIComponent(id)}`,
+			(payload) => Number((payload as AbstractResponse | undefined)?.r) === 0
+		);
+	} catch {
+		return null;
+	}
 
 	const subject = data?.subject;
 	if (!subject || data?.r !== 0) return null;

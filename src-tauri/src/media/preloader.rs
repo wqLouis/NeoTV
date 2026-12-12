@@ -20,7 +20,7 @@ use tokio::task::JoinSet;
 
 use crate::error::AppError;
 use crate::http;
-use crate::m3u8;
+use crate::media::m3u8;
 
 const DEFAULT_WORKERS: usize = 6;
 const DEFAULT_MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;

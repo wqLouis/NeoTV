@@ -6,6 +6,8 @@
 		ArrowsOutSimple,
 		Bug,
 		CaretLeft,
+		Check,
+		DownloadSimple,
 		ListDashes,
 		Pause,
 		Play,
@@ -57,6 +59,9 @@
 		onToggleFullscreen: () => void;
 		onOpenSettings?: () => void;
 		onOpenEpisodes?: () => void;
+		/** Kept small: the player offers one download per episode, no queue UI. */
+		onDownload?: () => void;
+		downloadStarted?: boolean;
 		onToggleDebug?: () => void;
 		onUpdateCacheStats?: () => void;
 		onSetWorkerCount?: (count: number) => void;
@@ -92,6 +97,8 @@
 		onToggleFullscreen,
 		onOpenSettings,
 		onOpenEpisodes,
+		onDownload,
+		downloadStarted = false,
 		onToggleDebug,
 		onUpdateCacheStats,
 		onSetWorkerCount,
@@ -318,6 +325,17 @@
 					<Sliders size={14} weight="bold" aria-hidden="true" />
 					播放设置
 				</button>
+				{#if onDownload}
+					<button type="button" class={pill} onclick={onDownload}>
+						{#if downloadStarted}
+							<Check size={14} weight="bold" class="text-accent" aria-hidden="true" />
+							已加入下载
+						{:else}
+							<DownloadSimple size={14} weight="bold" aria-hidden="true" />
+							下载本集
+						{/if}
+					</button>
+				{/if}
 
 				<div class="ml-auto flex items-center gap-1.5">
 					<button
@@ -403,6 +421,21 @@
 			{/if}
 
 			<div class="pointer-events-auto ml-auto flex items-center gap-2">
+				{#if onDownload}
+					<button
+						type="button"
+						class={chip}
+						aria-label={downloadStarted ? '本集已加入下载，打开下载列表' : '下载本集'}
+						title={downloadStarted ? '已加入下载' : '下载本集'}
+						onclick={onDownload}
+					>
+						{#if downloadStarted}
+							<Check class="{icon} text-accent" weight="bold" aria-hidden="true" />
+						{:else}
+							<DownloadSimple class={icon} weight="bold" aria-hidden="true" />
+						{/if}
+					</button>
+				{/if}
 				{#if hasEpisodes}
 					<button
 						type="button"

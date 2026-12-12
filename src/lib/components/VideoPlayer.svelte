@@ -42,6 +42,10 @@
 		onPlaybackRateChange?: (rate: number) => void;
 		onReturn?: () => void;
 		onSourceChange?: (source: { source_code: string; [key: string]: unknown }) => void;
+		onDownload?: () => void;
+		downloadStarted?: boolean;
+		/** Extra request headers for HLS playlist and segment fetches (a rule's UA/Referer). */
+		requestHeaders?: Record<string, string>;
 	}
 
 	let {
@@ -63,7 +67,10 @@
 		onEpisodeChange,
 		onPlaybackRateChange,
 		onReturn,
-		onSourceChange
+		onSourceChange,
+		onDownload,
+		downloadStarted = false,
+		requestHeaders = {}
 	}: Props = $props();
 
 	let videoEl: HTMLVideoElement;
@@ -540,7 +547,8 @@
 
 					invoke<string>('fetch_hls_m3u8', {
 						url,
-						adFiltering: settingsStore.adFilteringEnabled
+						adFiltering: settingsStore.adFilteringEnabled,
+						headers: requestHeaders
 					})
 						.then((content) => {
 							if (this.loaderInstanceId !== currentInstanceId) {
@@ -562,7 +570,7 @@
 						callbacks.onError({ code: 500, text: 'Not in Tauri' }, context, null, this.stats);
 						return;
 					}
-					invoke<number[]>('fetch_hls_segment', { url })
+					invoke<number[]>('fetch_hls_segment', { url, headers: requestHeaders })
 						.then((data) => {
 							if (this.loaderInstanceId !== currentInstanceId) {
 								console.log('[RustLoader] Discarding stale segment response');
@@ -1038,6 +1046,8 @@
 		episodeLabel={episodes[currentEpisodeIndex]?.episode ?? ''}
 		episodeCount={episodes.length}
 		{onReturn}
+		{onDownload}
+		{downloadStarted}
 		onTogglePlay={togglePlay}
 		onSeek={seekTo}
 		onSeekRelative={seekBy}

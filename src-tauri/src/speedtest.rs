@@ -79,6 +79,9 @@ async fn measure(source_id: &str, source_name: String, api_base_url: &str) -> Sp
         ])),
         body: None,
         timeout_secs: Some(PROBE_TIMEOUT_SECS),
+        // A probe answers "how fast is this source right now": replaying a
+        // cached body would report a latency the source never had.
+        cache: false,
     })
     .await;
     let elapsed = started.elapsed();

@@ -10,9 +10,10 @@ mod gst_check;
 mod http;
 #[cfg(target_os = "linux")]
 mod linux_gpu;
-mod m3u8;
+pub mod media;
+// Public so `tests/` and `examples/` can drive the same code the commands drive.
+pub mod mods;
 mod network;
-mod preloader;
 mod speedtest;
 mod storage;
 
@@ -39,7 +40,10 @@ pub fn run() {
         .plugin(logger())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_os::init())
-        .invoke_handler(tauri::generate_handler![
+        .plugin(tauri_plugin_notification::init())
+        // The anime mod splices its own commands into this list; see
+        // `mods::anime::commands::handler_commands!`.
+        .invoke_handler(mods::anime::handler_commands!(
             commands::make_http_request,
             commands::fetch_url,
             commands::cache_clear,
@@ -76,8 +80,13 @@ pub fn run() {
             commands::window_close,
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             commands::window_is_maximized,
-            commands::system_accent_color
-        ])
+            commands::system_accent_color,
+            commands::download_start,
+            commands::download_list,
+            commands::download_cancel,
+            commands::download_remove,
+            commands::download_directory,
+        ))
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
             let cache_dir = app_data_dir.join(CACHE_DIR_NAME);

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use base64::prelude::{Engine as _, BASE64_STANDARD};
 use bytes::Bytes;
 use log::{debug, info, warn};
 use moka::policy::Expiry;
@@ -27,10 +28,23 @@ const MEMORY_BUDGET_BYTES: u64 = 50 * 1024 * 1024;
 const SPEED_TTL: Duration = Duration::from_mins(30);
 /// Extension of on-disk cache entries.
 const DISK_EXTENSION: &str = "rmp";
+/// Size cap for the on-disk tier.
+const MAX_DISK_BYTES: u64 = 512 * 1024 * 1024;
+/// What a prune pass trims the disk tier back to, so it does not run on every
+/// insert once the cache is full.
+const PRUNE_TARGET_BYTES: u64 = MAX_DISK_BYTES / 10 * 9;
 
 static HITS: AtomicU64 = AtomicU64::new(0);
 static MISSES: AtomicU64 = AtomicU64::new(0);
 static CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Bytes this process believes the disk tier holds. An estimate used only to
+/// decide when a prune is worth a directory scan; the scan is authoritative.
+static DISK_BYTES: AtomicU64 = AtomicU64::new(0);
+/// Whether the first (scan-everything) prune has run.
+static PRUNED_ONCE: AtomicU64 = AtomicU64::new(0);
+/// Serialises prune passes so two writers cannot trim the same files.
+static PRUNE_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 /// A cached HTTP response. The same representation is used in memory and on
 /// disk (as `MessagePack`).
@@ -39,10 +53,10 @@ pub struct CacheEntry {
     /// Key this entry was stored under. Persisted as well, so a disk file can be
     /// read back without decoding its name.
     url: String,
-    pub content_type: String,
+    content_type: String,
     cached_at: u64,
     ttl_secs: u64,
-    pub data: Bytes,
+    data: Bytes,
 }
 
 impl CacheEntry {
@@ -54,6 +68,15 @@ impl CacheEntry {
             ttl_secs,
             data,
         }
+    }
+
+    /// The body as a `data:` URL, which is how images reach the webview.
+    pub fn data_url(&self) -> String {
+        format!(
+            "data:{};base64,{}",
+            self.content_type,
+            BASE64_STANDARD.encode(&self.data)
+        )
     }
 
     /// The body as text, when it is valid UTF-8.
@@ -196,8 +219,12 @@ pub async fn set(url: &str, data: Bytes, content_type: String, ttl_secs: u64) {
 
     MEMORY.insert(url.to_owned(), entry.clone());
 
-    if let Err(err) = write_to_disk(&entry).await {
-        warn!("Cannot persist {url}: {err}");
+    match write_to_disk(&entry).await {
+        Ok(()) => {
+            DISK_BYTES.fetch_add(entry.data.len() as u64, Ordering::Relaxed);
+            prune_if_needed().await;
+        }
+        Err(err) => warn!("Cannot persist {url}: {err}"),
     }
 }
 
@@ -234,6 +261,106 @@ async fn write_to_disk(entry: &CacheEntry) -> Result<(), AppError> {
     tokio::fs::write(&tmp, &payload).await?;
     tokio::fs::rename(&tmp, &path).await?;
     Ok(())
+}
+
+/// Trims the disk tier when the byte cap is reached.
+///
+/// The first call always scans: the files left by an earlier run are not in this
+/// process' counter, so only a scan can tell how much is really there.
+async fn prune_if_needed() {
+    let guess = DISK_BYTES.load(Ordering::Relaxed);
+    let first = PRUNED_ONCE.load(Ordering::Relaxed) == 0;
+
+    if !first && guess <= MAX_DISK_BYTES {
+        return;
+    }
+
+    let _guard = PRUNE_LOCK.lock().await;
+
+    /* Another writer may have pruned while this one waited. */
+    if PRUNED_ONCE.swap(1, Ordering::Relaxed) != 0
+        && DISK_BYTES.load(Ordering::Relaxed) <= MAX_DISK_BYTES
+    {
+        return;
+    }
+
+    prune_disk().await;
+}
+
+/// Deletes the oldest entries until the disk tier fits its target.
+///
+/// Age comes from the file's modification time, which is its write time; stale
+/// entries are dropped lazily when they are read or when the app starts, so this
+/// pass only has to answer "which files may go".
+async fn prune_disk() {
+    let dir = cache_dir();
+    let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
+        DISK_BYTES.store(0, Ordering::Relaxed);
+        return;
+    };
+
+    let mut files: Vec<(u64, u64, PathBuf)> = Vec::new();
+    let mut total = 0u64;
+
+    while let Ok(Some(item)) = entries.next_entry().await {
+        let path = item.path();
+        let Ok(metadata) = item.metadata().await else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+
+        let size = metadata.len();
+        /* A write that died before its rename leaves a `.tmp` behind. */
+        let is_entry = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(DISK_EXTENSION));
+        if !is_entry {
+            let _ = tokio::fs::remove_file(&path).await;
+            continue;
+        }
+
+        total += size;
+        let written_at = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |age| age.as_secs());
+        files.push((written_at, size, path));
+    }
+
+    for path in plan_prune(&mut files, total, PRUNE_TARGET_BYTES) {
+        let _ = tokio::fs::remove_file(&path).await;
+        debug!("Pruned {}", path.display());
+    }
+
+    let (pruned_count, pruned_size) = disk_usage().await;
+    info!("Disk cache holds {pruned_count} entries ({pruned_size} bytes)");
+    DISK_BYTES.store(pruned_size as u64, Ordering::Relaxed);
+}
+
+/// Decides which files a prune pass deletes: the oldest first, until the total
+/// fits `target`. Returns the paths to remove.
+fn plan_prune(files: &mut [(u64, u64, PathBuf)], total: u64, target: u64) -> Vec<PathBuf> {
+    if total <= target {
+        return Vec::new();
+    }
+
+    files.sort_by_key(|(written_at, _, _)| *written_at);
+
+    let mut remaining = total;
+    let mut doomed = Vec::new();
+
+    for (_, size, path) in files.iter() {
+        if remaining <= target {
+            break;
+        }
+        remaining = remaining.saturating_sub(*size);
+        doomed.push(path.clone());
+    }
+
+    doomed
 }
 
 /// Warms the memory tier from disk. Called once at startup.
@@ -393,6 +520,48 @@ pub async fn clear_all() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn file(written_at: u64, size: u64, name: &str) -> (u64, u64, PathBuf) {
+        (
+            written_at,
+            size,
+            PathBuf::from(format!("/cache/{name}.{DISK_EXTENSION}")),
+        )
+    }
+
+    #[test]
+    fn a_cache_under_its_cap_is_left_alone() {
+        let mut files = vec![file(10, 400, "a"), file(20, 400, "b")];
+        assert!(plan_prune(&mut files, 800, 1000).is_empty());
+    }
+
+    #[test]
+    fn pruning_takes_the_oldest_files_first_until_it_fits() {
+        let mut files = vec![
+            file(30, 400, "newest"),
+            file(10, 400, "oldest"),
+            file(20, 400, "middle"),
+        ];
+
+        let doomed = plan_prune(&mut files, 1200, 500);
+
+        assert_eq!(
+            doomed,
+            vec![
+                PathBuf::from(format!("/cache/oldest.{DISK_EXTENSION}")),
+                PathBuf::from(format!("/cache/middle.{DISK_EXTENSION}")),
+            ]
+        );
+    }
+
+    #[test]
+    fn pruning_stops_as_soon_as_the_target_is_met() {
+        let mut files = vec![file(10, 100, "a"), file(20, 900, "b")];
+
+        /* Dropping the oldest 100 bytes leaves 900, which is still over 800. */
+        let doomed = plan_prune(&mut files, 1000, 800);
+        assert_eq!(doomed.len(), 2);
+    }
 
     #[test]
     fn sha256_file_names_are_stable_and_short() {

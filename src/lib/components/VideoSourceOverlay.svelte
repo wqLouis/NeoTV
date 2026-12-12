@@ -413,7 +413,7 @@
 				class="scrollbar-hide flex min-h-0 flex-1 flex-col max-md:block max-md:overflow-y-auto max-md:overscroll-contain md:flex-row"
 			>
 				<!-- Detail column: the poster is the card, the copy sits on its fade. -->
-				<div class="relative min-w-0 shrink-0 border-sep/60 md:w-[19rem] md:border-r">
+				<div class="relative min-w-0 shrink-0 border-sep/60 md:w-[17rem] md:border-r lg:w-[19rem]">
 					<div
 						class="custom-scroll h-full min-h-0 overflow-y-auto overscroll-contain max-md:h-auto max-md:overflow-visible"
 						use:scrollEdge={{ onchange: (state) => (detailFade = state) }}
@@ -516,7 +516,7 @@
 				</div>
 
 				<!-- Source column -->
-				<div class="relative flex min-h-0 flex-1 flex-col max-md:block max-md:flex-none">
+				<div class="relative flex min-h-0 min-w-0 flex-1 flex-col max-md:block max-md:flex-none">
 					<div class="flex items-center justify-between px-5 pt-4 pb-2">
 						<h3 class="text-footnote font-semibold text-label-2">线路</h3>
 						<span class="text-caption text-label-3">
@@ -526,7 +526,7 @@
 
 					<!-- The scroll fade belongs to this viewport, not the scrolling content,
 					     so it never lands over the 线路 heading or travels with the list. -->
-					<div class="relative min-h-0 flex-1 max-md:min-h-0">
+					<div class="relative min-h-0 min-w-0 flex-1 max-md:min-h-0">
 						<div
 							class="custom-scroll scrollbar-hide h-full min-h-0 overflow-y-auto overscroll-contain px-3 pb-[max(1rem,var(--safe-bottom))] max-md:h-auto max-md:overflow-visible"
 							use:scrollEdge={{ onchange: (state) => (sourceFade = state) }}
@@ -608,20 +608,24 @@
 														<p class="truncate text-subhead font-medium text-label">
 															{group.name}
 														</p>
-														<div class="mt-0.5 flex items-center gap-2 text-[10px] text-label-3">
+														<div
+															class="mt-0.5 flex min-w-0 items-center gap-2 text-[10px] text-label-3"
+														>
 															{#if group.year}
-																<span class="tnum">{group.year}</span>
+																<span class="tnum shrink-0">{group.year}</span>
 															{/if}
 															{#if index === 0 && best.speedMs !== undefined}
 																<span
-																	class="rounded-[3px] bg-accent-soft px-1 text-[10px] font-semibold text-accent-text"
+																	class="shrink-0 rounded-[3px] bg-accent-soft px-1 text-[10px] font-semibold text-accent-text"
 																>
 																	最快
 																</span>
 															{/if}
 															<span class="truncate">{best.result.source_name}</span>
-															<span aria-hidden="true">·</span>
-															<span class="tnum">{group.sources.length} 条线路</span>
+															<span class="shrink-0" aria-hidden="true">·</span>
+															<span class="tnum shrink-0 whitespace-nowrap">
+																{group.sources.length} 条线路
+															</span>
 														</div>
 													</div>
 
@@ -656,23 +660,23 @@
 
 												{#if group.sources.length > 1}
 													<div class="flex flex-wrap gap-1 px-3 pb-2.5 pl-[4.4rem]">
-														{#each group.sources.slice(1) as scored (scored.result.source_code)}
+														{#each group.sources.slice(1) as scored (scored.result.source_code + '-' + scored.result.vod_id)}
 															<button
 																type="button"
 																onclick={() => handlePlay(group)}
-																class="press inline-flex items-center gap-1.5 rounded-full bg-fill px-2.5 py-1 text-caption-2 text-label-2 transition-colors hover:text-label"
+																class="press inline-flex max-w-full items-center gap-1.5 rounded-full bg-fill px-2.5 py-1 text-caption-2 text-label-2 transition-colors hover:text-label"
 																aria-label={`备用线路 ${scored.result.source_name}`}
 															>
 																<span
-																	class="size-1.5 rounded-full {signalTone(
+																	class="size-1.5 shrink-0 rounded-full {signalTone(
 																		signalStrength(scored.speedMs),
 																		scored.speedMs
 																	)}"
 																	aria-hidden="true"
 																></span>
-																{scored.result.source_name}
+																<span class="truncate">{scored.result.source_name}</span>
 																{#if scored.speedMs !== undefined}
-																	<span class="tnum text-label-3">
+																	<span class="tnum shrink-0 text-label-3">
 																		{formatSpeed(scored.speedMs)}
 																	</span>
 																{/if}

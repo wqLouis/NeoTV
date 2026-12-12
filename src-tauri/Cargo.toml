@@ -1,6 +1,6 @@
 [package]
 name = "neotv"
-version = "0.1.4"
+version = "0.2.0"
 description = "NeoTV - Free open-source video streaming app"
 authors = ["wqlouis"]
 license = "Apache-2.0"
@@ -22,6 +22,7 @@ tauri = { version = "2.13", features = [] }
 tauri-plugin-shell = "2.6"
 tauri-plugin-os = "2.4"
 tauri-plugin-log = "2.10"                                  # stdout + rotating file logging
+tauri-plugin-notification = "2.3"                           # offline-download progress + completion
 log = "0.4"                                              # log macros (info!/warn!/debug!)
 
 # --- Serialization -------------------------------------------------------
@@ -39,6 +40,8 @@ tokio = { version = "1.54", features = [
 ] }
 reqwest = { version = "0.13", default-features = false, features = [
     "json",
+    "query",
+    "form",
     "rustls",
     "gzip",
     "brotli",
@@ -62,10 +65,27 @@ sha2 = "0.11"
 hex = "0.4"
 rmp-serde = "1.3" # MessagePack: compact on-disk cache entries
 
+# --- Offline downloads: HLS -> MP4 in-process ----------------------------
+mpeg2ts-reader = "0.18"  # MPEG-TS demuxer (PAT/PMT/PES, PTS/DTS)
+muxide = "0.1"           # pure-Rust H.264/AAC -> MP4 muxer, sample tables in RAM
+aes = "0.8"              # AES-128-CBC segment decryption
+cbc = "0.1"              # CBC mode for `#EXT-X-KEY:METHOD=AES-128`
+
 # --- Misc ----------------------------------------------------------------
 url = "2.5"
 dirs = "7"
 base64 = "0.23"
+
+# --- Anime mod: Kazumi-compatible rule engine ----------------------------
+# HTML5 DOM + XPath 1.0 (the same split Kazumi makes: html parser + xpath
+# engine), charset sniffing for legacy GBK/BIG5 sites, regex for media scans.
+html5ever = "0.40"
+markup5ever_rcdom = "0.40"
+sxd-document = "0.3"
+sxd-xpath = "0.4"
+encoding_rs = "0.8"
+chardetng = "1.0"
+regex = "1"
 
 # Linux-only plumbing: the NVIDIA/WebKitGTK render-path choice reads the
 # WebKitGTK that is actually loaded, and the quirk crate supplies the session and
@@ -83,7 +103,8 @@ ndk-context = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
-tokio = { version = "1.54", features = ["net", "io-util"] }
+# Integration tests and `examples/anime_cli` drive the async engine directly.
+tokio = { version = "1.54", features = ["net", "io-util", "macros", "rt-multi-thread"] }
 
 [profile.release]
 opt-level = 3

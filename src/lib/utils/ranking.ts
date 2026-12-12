@@ -132,7 +132,12 @@ export function groupByNameAndTags(results: SearchResult[]): RawGroup[] {
 				const hasOverlap = tags.some((t) => existingTagSet.has(t.toLowerCase()));
 
 				if (allTagsMatch || (hasOverlap && tags.length > 0)) {
-					existing.sources.push(result);
+					/* One line per source: some APIs hand back the same title several
+					   times under different ids, which would otherwise become duplicate
+					   chips — and duplicate keys for the list. */
+					if (!existing.sources.some((s) => s.source_code === result.source_code)) {
+						existing.sources.push(result);
+					}
 					for (const tag of tags) {
 						if (!existing.tags.includes(tag)) {
 							existing.tags.push(tag);

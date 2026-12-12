@@ -42,14 +42,18 @@
 
 	let customName = $state('');
 	let customUrl = $state('');
-	let cacheInfo = $state<{ count: number; size: number } | null>(null);
+	let cacheInfo = $state<{ mem: number; disk: number; diskCount: number } | null>(null);
 	let cacheBusy = $state(false);
 
 	async function refreshCache() {
 		if (!isTauri()) return;
 		try {
-			const stats = await invoke<{ mem_count: number; mem_size: number }>('cache_stats');
-			cacheInfo = { count: stats.mem_count, size: stats.mem_size };
+			const stats = await invoke<{
+				mem_size: number;
+				disk_size: number;
+				disk_count: number;
+			}>('cache_stats');
+			cacheInfo = { mem: stats.mem_size, disk: stats.disk_size, diskCount: stats.disk_count };
 		} catch (error) {
 			console.error('[Settings] cache_stats failed:', error);
 		}
@@ -264,7 +268,7 @@
 				/>
 			{/snippet}
 		</SettingsRow>
-		<SettingsRow label="缓存上限" description="预加载片段的磁盘占用上限">
+		<SettingsRow label="缓存上限" description="预取片段占用的内存上限">
 			{#snippet trailing()}
 				<Select
 					value={settingsStore.preloaderCacheSizeMB}
@@ -293,7 +297,7 @@
 			<SettingsRow
 				label="缓存占用"
 				description={cacheInfo
-					? `${formatBytes(cacheInfo.size)} · ${cacheInfo.count} 项`
+					? `${formatBytes(cacheInfo.mem)} 内存 · ${formatBytes(cacheInfo.disk)} 磁盘（${cacheInfo.diskCount} 项）`
 					: '正在读取缓存信息…'}
 			>
 				{#snippet trailing()}

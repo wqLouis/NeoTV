@@ -27,6 +27,17 @@ pub struct HttpRequestOptions {
     pub body: Option<serde_json::Value>,
     /// Fractional seconds are accepted, so `timeout_ms / 1000` works as-is.
     pub timeout_secs: Option<f64>,
+    /// Whether the answer may be stored in the URL-keyed response cache.
+    ///
+    /// A caller that validates the payload itself must opt out: the cache sees
+    /// a `200` and cannot tell a real answer from an error envelope, and a
+    /// refusal stored for ten minutes outlives the reason it happened.
+    #[serde(default = "cache_by_default")]
+    pub cache: bool,
+}
+
+fn cache_by_default() -> bool {
+    true
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -57,6 +68,7 @@ pub async fn http_request(options: HttpRequestOptions) -> Result<HttpResponse, A
         headers,
         body,
         timeout_secs,
+        cache: _,
     } = options;
 
     let method = parse_method(method.as_deref());

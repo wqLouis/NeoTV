@@ -89,9 +89,12 @@ NeoTV/
 │   │   ├── error.rs                     # AppError (thiserror) + HttpError DTO
 │   │   ├── gst_check.rs                 # Linux gst-libav detection
 │   │   ├── http.rs                      # Shared HTTP client + URL helpers
-│   │   ├── m3u8.rs                      # M3U8 parsing, ad filtering, URL rewrite
+│   │   ├── media/                       # HLS pipeline (playlists, prefetch, download → MP4)
+│   │   │   ├── m3u8.rs                  # M3U8 parsing, ad filtering, URL rewrite
+│   │   │   ├── preloader.rs             # HLS segment prefetcher (proactive cache)
+│   │   │   ├── downloader.rs            # Offline downloads (playlist → MP4 on disk)
+│   │   │   └── remux/                   # MPEG-TS → MP4 (mod.rs + mp4.rs writer)
 │   │   ├── network.rs                   # Active network identification
-│   │   ├── preloader.rs                 # HLS segment prefetcher (proactive cache)
 │   │   ├── speedtest.rs                 # API source latency/throughput probes
 │   │   └── storage.rs                   # History & favourites persistence
 │   └── tauri.conf.json                  # Tauri configuration
@@ -171,20 +174,22 @@ The Rust backend provides everything the frontend can't do from the browser:
 
 #### Key Modules
 
-| Module         | Responsibility                                                                                             |
-| -------------- | ---------------------------------------------------------------------------------------------------------- |
-| `commands.rs`  | Tauri commands exposed via `invoke()`; each one delegates to a module below                                |
-| `api.rs`       | Generic HTTP proxy: method/header validation, per-call timeout on the shared client                        |
-| `m3u8.rs`      | Playlist detection, variant selection via `m3u8-rs`, ad filtering, URI absolutisation                      |
-| `preloader.rs` | Byte-bounded moka cache filled by a bounded pool of segment workers                                        |
-| `cache.rs`     | Weighted moka memory tier with MessagePack files on disk and per-entry TTLs                                |
-| `config.rs`    | API source catalogue as a `phf::Map` (perfect hashing, no lazy init); see [API_SOURCES.md](API_SOURCES.md) |
-| `storage.rs`   | `parking_lot::RwLock`-guarded history/favourites with atomic JSON writes                                   |
-| `speedtest.rs` | Source latency and throughput probes, results cached per source                                            |
-| `network.rs`   | Active network identifier (Wi-Fi SSID via `iw`/`nmcli` on Linux)                                           |
-| `http.rs`      | One pooled `reqwest::Client` plus `url`-based base/resolve helpers                                         |
-| `error.rs`     | `AppError` (thiserror) internally, `HttpError` at the IPC boundary                                         |
-| `gst_check.rs` | Linux GStreamer libav codec detection (Linux-only)                                                         |
+| Module                | Responsibility                                                                                             |
+| --------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `commands.rs`         | Tauri commands exposed via `invoke()`; each one delegates to a module below                                |
+| `api.rs`              | Generic HTTP proxy: method/header validation, per-call timeout on the shared client                        |
+| `media/m3u8.rs`       | Playlist detection, variant selection via `m3u8-rs`, ad filtering, URI absolutisation                      |
+| `media/preloader.rs`  | Byte-bounded moka cache filled by a bounded pool of segment workers                                        |
+| `media/downloader.rs` | Offline downloads: playlist walk, AES-128, progress, sidecars, OS progress and notifications               |
+| `media/remux/`        | Pure-Rust MPEG-TS → MP4 remux (H.264/AAC), no ffmpeg                                                       |
+| `cache.rs`            | Weighted moka memory tier with MessagePack files on disk and per-entry TTLs                                |
+| `config.rs`           | API source catalogue as a `phf::Map` (perfect hashing, no lazy init); see [API_SOURCES.md](API_SOURCES.md) |
+| `storage.rs`          | `parking_lot::RwLock`-guarded history/favourites with atomic JSON writes                                   |
+| `speedtest.rs`        | Source latency and throughput probes, results cached per source                                            |
+| `network.rs`          | Active network identifier (Wi-Fi SSID via `iw`/`nmcli` on Linux)                                           |
+| `http.rs`             | One pooled `reqwest::Client` plus `url`-based base/resolve helpers                                         |
+| `error.rs`            | `AppError` (thiserror) internally, `HttpError` at the IPC boundary                                         |
+| `gst_check.rs`        | Linux GStreamer libav codec detection (Linux-only)                                                         |
 
 ### 3. Video Playback Architecture
 
@@ -255,9 +260,54 @@ Cache (moka, weight = segment size)
 ├── sharded, concurrent, lock-free reads
 └── LRU/TinyLFU eviction handled by the cache
 
+The cache is memory-only: segments are deliberately not persisted, since a
+stale segment is worse than a refetch. The budget in Settings caps this tier.
+
    Workers need no locks: they insert into the shared cache and any
    segment evicted before playback is refetched by `get_or_fetch`.
 ```
+
+### 4b. Offline Downloads
+
+A download is one playlist walked once, written as a single MP4 into the
+viewer's own video folder — `~/Videos/NeoTV` on Windows/Linux, `~/Movies/NeoTV`
+on macOS, the app data directory when the platform has no video folder.
+
+```
+download_start(request)                      gives back the queue entry at once
+    │
+    ├── fetch_content(url, ad_filtering = true)   same playlist walk the player does,
+    │                                             so advert splices are never downloaded
+    ├── m3u8::download_plan(content)              segments, durations, AES-128 keys, EXT-X-MAP
+    ├── fetch segments, 4 at a time, written in order
+    │      AES-128 → decrypted (PKCS#7 stripped) before it touches the file
+    ├── MPEG-TS     → remux::ts_to_mp4            H.264/AAC remux, ffmpeg not required
+    │   or fMP4     → init + fragments concatenate into a valid fragmented MP4
+    ├── rename .part → <title>.mp4
+    └── write <title>.json sidecar
+```
+
+- **List**: `download_list` returns the in-process tasks first (with live
+  progress) and then every sidecar in the folder, so the list survives restarts
+  and stays meaningful if the folder is moved. Each item carries its source
+  `url`, so a failed download can be queued again without going back through
+  playback, and `download_start` hands back the running task when the same
+  episode is asked for twice.
+- **Surface**: 下载 is the third segment of 片库's tab group
+  (`/library?tab=downloads`), beside 收藏 and 历史 — the app's list grammar, not
+  a separate destination. The player adds a 下载本集 chip next to 选集; the list
+  polls `download_list` only while that tab is mounted and the document is
+  visible.
+- **Progress**: atomics per task; the window's OS progress bar (taskbar / Dock /
+  launcher) shows one percentage averaged over all running downloads, and turns
+  indeterminate while the remux runs. `download_cancel` flips a flag the writer
+  checks between segments and removes the partial file.
+- **Notifications**: `tauri-plugin-notification` reports completion, failure and
+  cancellation. On Android the plugin needs its runtime permission; downloads
+  there are not yet backed by a foreground service, so the OS may stop the
+  process if the app is backgrounded for long.
+- **Codecs**: H.264 + AAC only. HEVC sources fail with a clear error rather than
+  producing a broken file.
 
 ### 5. Caching Strategy
 
@@ -270,8 +320,38 @@ Cache (moka, weight = segment size)
 #### API Response Cache
 
 - HTTP responses cached in both tiers for 10 minutes (per-entry TTL)
-- Used by `make_http_request` for search queries and Douban API calls
-- Only caches non-video/audio content under 5MB
+- Used by `make_http_request` for CMS search queries
+- Keyed by URL, so only a bodiless `GET` may read or write it; a `POST` would
+  otherwise be served another request's answer
+- Only `200` non-video/audio bodies under 5MB are stored — an error page must
+  not stay cached for ten minutes
+- A caller that validates the payload itself sends `cache: false`, so a backend
+  that answers `200` with an error envelope (Douban's anti-bot refusal) can
+  never be stored, or replayed long after the refusal lifted
+- Douban API answers are therefore cached in the webview instead
+  (`douban_api_cache_v2:` entries in `localStorage`, 10-minute TTL, 40 entries,
+  validated payloads only). `douban.ts` also detects the `{"r":1,"msg":…}`
+  refusal envelope, and the movie grid falls back to `j/search_subjects` tags
+  when `j/new_search_subjects` is refused (see below)
+- The disk tier is capped at 512 MB; a write that pushes it past the cap triggers
+  a prune pass that deletes the oldest files until it is back at 90%. Stale
+  entries still leave lazily when they are read, and a prune also sweeps the
+  `.tmp` files an interrupted write leaves behind
+
+#### Douban Endpoints
+
+| Endpoint                | Serves                                        | Notes                                                                                                       |
+| ----------------------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `j/new_search_subjects` | Movie browse (genre + country + score + sort) | Behind an anti-bot gate: refuses busy/CGNAT addresses with `200 {"r":1}`                                    |
+| `j/search_subjects`     | TV browse, home shelves, movie fallback       | Always open, but one `tag` only and no score range: the movie fallback ranks the filters and drops the rest |
+| `j/search_tags`         | Filter tags                                   | Open                                                                                                        |
+| `j/chart/top_list`      | Charts by genre (score band in `interval_id`) | Open                                                                                                        |
+| `j/subject_abstract`    | Detail sheet metadata                         | Open                                                                                                        |
+
+The fallback runs only after the filter-aware endpoint fails, and the failure
+is remembered for two minutes so pagination does not re-probe it on every page.
+A genre browse keeps the `time` order, because `recommend` answers nothing for
+genre tags.
 
 #### Speed Cache
 
@@ -338,8 +418,8 @@ See [SIGNING.md](SIGNING.md) for Windows code signing setup.
 | `src/routes/+layout.svelte`               | App shell with navigation handling         |
 | `src/routes/player/+page.svelte`          | Player page, URL processing                |
 | `src-tauri/src/commands.rs`               | All Tauri commands                         |
-| `src-tauri/src/m3u8.rs`                   | M3U8 parsing and ad filtering              |
-| `src-tauri/src/preloader.rs`              | HLS segment prefetcher                     |
+| `src-tauri/src/media/m3u8.rs`             | M3U8 parsing and ad filtering              |
+| `src-tauri/src/media/preloader.rs`        | HLS segment prefetcher                     |
 | `src-tauri/src/cache.rs`                  | Memory (moka) and disk (MessagePack) cache |
 | `src/lib/stores/settings.svelte.ts`       | User preferences and grid density          |
 

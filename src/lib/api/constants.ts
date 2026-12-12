@@ -87,6 +87,9 @@ export const API_CONFIG = {
 };
 
 export const DOUBAN_NEW_SEARCH_API_BASE = 'https://movie.douban.com/j/new_search_subjects';
+/* The catalogue endpoint, and the one still served when the filter-aware
+   endpoint above answers with Douban's anti-bot envelope. */
+export const DOUBAN_SEARCH_SUBJECTS_BASE = 'https://movie.douban.com/j/search_subjects';
 export const DOUBAN_CHART_TOP_LIST_BASE = 'https://movie.douban.com/j/chart/top_list';
 export const DOUBAN_TAGS_BASE = 'https://movie.douban.com/j/search_tags';
 

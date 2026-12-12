@@ -4,12 +4,15 @@
 //! sessions and connections are reused across requests. URL arithmetic is
 //! delegated to the `url` crate.
 
+use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use bytes::Bytes;
 use log::debug;
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE, REFERER, USER_AGENT};
+use reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE, REFERER, USER_AGENT,
+};
 use reqwest::Response;
 use url::Url;
 
@@ -23,6 +26,13 @@ pub const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKi
 pub const APP_USER_AGENT: &str = "NeoTV/1.0";
 
 const DEFAULT_CONTENT_TYPE: &str = "application/octet-stream";
+
+/// Request headers a playback rule may set on its own media traffic.
+///
+/// A rule is untrusted input, so only the headers hosts use to gate hotlinks
+/// are forwarded; anything else (cookies, auth, forwarding headers) is
+/// dropped. Names are matched case-insensitively.
+const FORWARDED_HEADERS: [&str; 3] = ["user-agent", "referer", "origin"];
 
 /// Process-wide HTTP client: connection pooling, keep-alive and compression.
 /// No global timeout is set; each request carries its own deadline.
@@ -73,8 +83,15 @@ fn with_bundled_roots(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder
 }
 
 /// Fetches `url` as text, returning `(body, content_type)`.
-pub async fn fetch_text(url: &str, referer: Option<&str>) -> Result<(String, String), AppError> {
-    let response = get(url, referer, BROWSER_USER_AGENT).await?;
+///
+/// `custom` carries the caller's own request headers; only the allowlisted
+/// ones are forwarded (see [`forwarded_headers`]).
+pub async fn fetch_text_with_headers(
+    url: &str,
+    referer: Option<&str>,
+    custom: Option<&HashMap<String, String>>,
+) -> Result<(String, String), AppError> {
+    let response = get(url, referer, BROWSER_USER_AGENT, custom).await?;
     let content_type = content_type_of(&response);
     Ok((response.text().await?, content_type))
 }
@@ -84,7 +101,16 @@ pub async fn fetch_text(url: &str, referer: Option<&str>) -> Result<(String, Str
 /// The body stays in a reference-counted [`Bytes`] buffer all the way to the
 /// caches, so media segments are copied only once, at the IPC boundary.
 pub async fn fetch_bytes(url: &str, referer: Option<&str>) -> Result<(Bytes, String), AppError> {
-    let response = get(url, referer, APP_USER_AGENT).await?;
+    fetch_bytes_with_headers(url, referer, None).await
+}
+
+/// [`fetch_bytes`], with the caller's own (allowlisted) request headers.
+pub async fn fetch_bytes_with_headers(
+    url: &str,
+    referer: Option<&str>,
+    custom: Option<&HashMap<String, String>>,
+) -> Result<(Bytes, String), AppError> {
+    let response = get(url, referer, APP_USER_AGENT, custom).await?;
     let content_type = content_type_of(&response);
     Ok((response.bytes().await?, content_type))
 }
@@ -94,12 +120,13 @@ async fn get(
     url: &str,
     referer: Option<&str>,
     user_agent: &'static str,
+    custom: Option<&HashMap<String, String>>,
 ) -> Result<Response, AppError> {
     debug!("GET {url}");
 
     let response = client()?
         .get(url)
-        .headers(request_headers(url, referer, user_agent))
+        .headers(request_headers(url, referer, user_agent, custom))
         .send()
         .await?
         .error_for_status()
@@ -113,8 +140,18 @@ async fn get(
 
 /// Builds the request headers, defaulting the referer to the URL's directory
 /// (many image and media hosts reject hotlinks with an empty referer).
-fn request_headers(url: &str, referer: Option<&str>, user_agent: &'static str) -> HeaderMap {
-    let mut headers = HeaderMap::with_capacity(3);
+///
+/// `custom` is filtered by [`forwarded_headers`] and then wins over the
+/// defaults, so a rule's UA and referer replace ours rather than being sent
+/// alongside them.
+fn request_headers(
+    url: &str,
+    referer: Option<&str>,
+    user_agent: &'static str,
+    custom: Option<&HashMap<String, String>>,
+) -> HeaderMap {
+    let forwarded = forwarded_headers(custom);
+    let mut headers = HeaderMap::with_capacity(3 + forwarded.len());
     headers.insert(USER_AGENT, HeaderValue::from_static(user_agent));
     headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
 
@@ -127,6 +164,39 @@ fn request_headers(url: &str, referer: Option<&str>, user_agent: &'static str) -
         .and_then(|referer| HeaderValue::from_str(referer).ok())
     {
         headers.insert(REFERER, value);
+    }
+
+    for (name, value) in &forwarded {
+        headers.insert(name.clone(), value.clone());
+    }
+
+    headers
+}
+
+/// The allowlisted subset of `custom`, in its canonical lowercase spelling.
+///
+/// Values that are not legal header values are dropped rather than failing the
+/// whole request: a rule with one bad header should still be able to play.
+fn forwarded_headers(custom: Option<&HashMap<String, String>>) -> HeaderMap {
+    let Some(custom) = custom else {
+        return HeaderMap::new();
+    };
+
+    let mut headers = HeaderMap::with_capacity(custom.len().min(FORWARDED_HEADERS.len()));
+    for (name, value) in custom {
+        let name = name.to_ascii_lowercase();
+        if !FORWARDED_HEADERS.contains(&name.as_str()) {
+            continue;
+        }
+
+        let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) else {
+            continue;
+        };
+
+        headers.insert(name, value);
     }
 
     headers
@@ -178,6 +248,7 @@ pub fn resolve_str(base: &Url, reference: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reqwest::header::ORIGIN;
 
     #[test]
     fn base_url_drops_file_name() {
@@ -214,6 +285,91 @@ mod tests {
                 .as_str(),
             "https://cdn.example.org/seg3.ts"
         );
+    }
+
+    fn custom(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn forwards_only_the_allowlisted_headers() {
+        let custom = custom(&[
+            ("User-Agent", "RuleUA/1.0"),
+            ("Referer", "https://rule.example/play"),
+            ("Origin", "https://rule.example"),
+            ("Cookie", "session=secret"),
+            ("Authorization", "Bearer token"),
+            ("X-Forwarded-For", "203.0.113.7"),
+            ("Host", "evil.example"),
+        ]);
+
+        let headers = forwarded_headers(Some(&custom));
+
+        assert_eq!(headers.len(), 3, "{headers:?}");
+        assert_eq!(headers[USER_AGENT], "RuleUA/1.0");
+        assert_eq!(headers[REFERER], "https://rule.example/play");
+        assert_eq!(headers[ORIGIN], "https://rule.example");
+        assert!(!headers.contains_key("cookie"));
+        assert!(!headers.contains_key("authorization"));
+        assert!(!headers.contains_key("x-forwarded-for"));
+        assert!(!headers.contains_key("host"));
+    }
+
+    #[test]
+    fn header_names_match_case_insensitively() {
+        let headers = forwarded_headers(Some(&custom(&[
+            ("uSeR-aGeNt", "RuleUA/2.0"),
+            ("REFERER", "https://rule.example/"),
+        ])));
+
+        assert_eq!(headers[USER_AGENT], "RuleUA/2.0");
+        assert_eq!(headers[REFERER], "https://rule.example/");
+    }
+
+    #[test]
+    fn custom_ua_and_referer_win_over_the_defaults() {
+        let headers = request_headers(
+            "https://cdn.example.com/vod/index.m3u8",
+            None,
+            BROWSER_USER_AGENT,
+            Some(&custom(&[
+                ("user-agent", "RuleUA/3.0"),
+                ("referer", "https://rule.example/play/1"),
+            ])),
+        );
+
+        assert_eq!(headers[USER_AGENT], "RuleUA/3.0");
+        assert_eq!(headers[REFERER], "https://rule.example/play/1");
+        assert_eq!(headers.get_all(USER_AGENT).iter().count(), 1);
+        assert_eq!(headers.get_all(REFERER).iter().count(), 1);
+    }
+
+    #[test]
+    fn no_custom_headers_keeps_the_derived_defaults() {
+        let headers = request_headers(
+            "https://cdn.example.com/vod/index.m3u8",
+            None,
+            BROWSER_USER_AGENT,
+            None,
+        );
+
+        assert_eq!(headers[USER_AGENT], BROWSER_USER_AGENT);
+        assert_eq!(headers[REFERER], "https://cdn.example.com/vod/");
+        assert_eq!(headers[ACCEPT], "*/*");
+    }
+
+    #[test]
+    fn illegal_header_values_are_dropped_not_fatal() {
+        let headers = forwarded_headers(Some(&custom(&[
+            ("user-agent", "broken\nvalue"),
+            ("referer", "https://rule.example/"),
+        ])));
+
+        assert!(!headers.contains_key(USER_AGENT));
+        assert_eq!(headers[REFERER], "https://rule.example/");
     }
 
     #[test]

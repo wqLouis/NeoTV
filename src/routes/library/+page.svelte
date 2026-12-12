@@ -17,9 +17,10 @@
 	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import CachedImage from '#lib/components/CachedImage.svelte';
 	import VideoSourceOverlay from '#lib/components/VideoSourceOverlay.svelte';
+	import DownloadsList from '#lib/components/DownloadsList.svelte';
 	import { toast } from 'svelte-sonner';
 
-	type Tab = 'favourites' | 'history';
+	type Tab = 'favourites' | 'history' | 'downloads';
 
 	function sourceName(code: string): string {
 		if (code === 'douban') return '豆瓣';
@@ -32,19 +33,35 @@
 
 	const tabs = [
 		{ value: 'favourites' as Tab, label: '收藏' },
-		{ value: 'history' as Tab, label: '历史' }
+		{ value: 'history' as Tab, label: '历史' },
+		{ value: 'downloads' as Tab, label: '下载' }
 	];
 
-	const items = $derived(tab === 'favourites' ? favouritesStore.items : historyStore.items);
+	/* A tab is valid when the URL asks for it; anything else stays where it is. */
+	function isTab(value: string | null): value is Tab {
+		return value === 'favourites' || value === 'history' || value === 'downloads';
+	}
+
+	const items = $derived(
+		tab === 'favourites' ? favouritesStore.items : tab === 'history' ? historyStore.items : []
+	);
+
+	const subtitle = $derived(
+		tab === 'downloads'
+			? '下载到本机的影片，断网也能看'
+			: tab === 'history'
+				? '看过的进度，只保存在这台设备'
+				: '收藏的条目，只保存在这台设备'
+	);
 
 	onMount(() => {
 		const requested = page.url.searchParams.get('tab');
-		if (requested === 'history' || requested === 'favourites') tab = requested;
+		if (isTab(requested)) tab = requested;
 	});
 
 	$effect(() => {
 		const requested = page.url.searchParams.get('tab');
-		if (requested === 'history' || requested === 'favourites') tab = requested;
+		if (isTab(requested)) tab = requested;
 	});
 
 	function changeTab(next: Tab) {
@@ -101,7 +118,7 @@
 	<header class="mb-4 flex flex-wrap items-end justify-between gap-3">
 		<div>
 			<h1 class="text-title-1 text-label">片库</h1>
-			<p class="mt-0.5 text-[11px] text-label-3">收藏的条目与看过的进度，只保存在这台设备</p>
+			<p class="mt-0.5 text-[11px] text-label-3">{subtitle}</p>
 		</div>
 		<div class="flex items-center gap-2">
 			{#if tab === 'history' && historyStore.items.length > 0}
@@ -123,7 +140,9 @@
 		</div>
 	</header>
 
-	{#if items.length === 0}
+	{#if tab === 'downloads'}
+		<DownloadsList active={tab === 'downloads'} />
+	{:else if items.length === 0}
 		{#if tab === 'favourites'}
 			<EmptyState
 				icon={Heart}

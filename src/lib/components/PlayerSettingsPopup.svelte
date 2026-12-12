@@ -184,7 +184,7 @@
 					<ul
 						class="divide-y divide-sep/60 overflow-hidden rounded-[14px] border border-sep/60 bg-elev/40"
 					>
-						{#each availableSources as source, index (source.source_code)}
+						{#each availableSources as source, index (`${index}-${source.source_code}`)}
 							<li>
 								<button
 									type="button"

@@ -10,6 +10,7 @@
 		MagnifyingGlass,
 		Heart,
 		ClockCounterClockwise,
+		DownloadSimple,
 		GearSix,
 		CaretLeft,
 		SidebarSimple,
@@ -253,7 +254,8 @@
 					path: '/library?tab=history',
 					label: '历史',
 					icon: ClockCounterClockwise
-				}
+				},
+				{ path: '/library?tab=downloads', label: '下载', icon: DownloadSimple }
 			]
 		}
 	] as const;
@@ -285,7 +287,9 @@
 	function isActive(item: { path: string }, currentPath: string): boolean {
 		if (item.path === '/') return currentPath === '/';
 		if (item.path.startsWith('/library')) {
-			const tab = item.path.includes('history') ? 'history' : 'favourites';
+			/* 收藏 / 历史 / 下载 are three tabs of one destination: a sidebar row is
+			   lit by the tab it points at, never by the route alone. */
+			const tab = new URLSearchParams(item.path.split('?')[1] ?? '').get('tab') ?? 'favourites';
 			return currentPath === '/library' && activeLibraryTab === tab;
 		}
 		return currentPath === item.path || currentPath.startsWith(item.path + '/');
