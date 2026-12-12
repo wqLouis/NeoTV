@@ -29,6 +29,7 @@ use log::{info, warn};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(desktop)]
 use tauri::window::{ProgressBarState, ProgressBarStatus};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
@@ -161,6 +162,7 @@ static TASKS: LazyLock<Mutex<BTreeMap<String, Arc<Task>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
 /// Last percentage pushed to the OS progress bar, so whole percents only.
+#[cfg(desktop)]
 static REPORTED: Mutex<Option<u64>> = Mutex::new(None);
 
 /// The folder downloads are written to: `…/Videos/NeoTV`, `…/Movies/NeoTV` on
@@ -646,7 +648,7 @@ fn finish(task: &Arc<Task>, outcome: Result<PathBuf, String>) {
         .any(|task| DownloadState::from_code(task.state.load(Ordering::Relaxed)).is_running());
 
     if running {
-        REPORTED.lock().take();
+        clear_reported();
     } else {
         hide_progress_bar(&task.app);
     }
@@ -718,8 +720,21 @@ fn set_state(task: &Arc<Task>, state: DownloadState) {
     task.state.store(state.code(), Ordering::Relaxed);
 }
 
+/// Forgets the last percentage pushed to the OS bar.
+#[cfg(desktop)]
+fn clear_reported() {
+    REPORTED.lock().take();
+}
+
+#[cfg(mobile)]
+fn clear_reported() {}
+
 /// Publishes progress to the window's progress bar as one percentage across
 /// every running download, so the bar does not flicker between tasks.
+///
+/// The progress bar is a desktop window API; Android has no such surface, so
+/// the mobile build keeps the same calls and does nothing.
+#[cfg(desktop)]
 fn report_progress(task: &Arc<Task>) {
     let (done, total) = TASKS
         .lock()
@@ -757,6 +772,10 @@ fn report_progress(task: &Arc<Task>) {
     }
 }
 
+#[cfg(mobile)]
+fn report_progress(_task: &Arc<Task>) {}
+
+#[cfg(desktop)]
 fn show_indeterminate(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_progress_bar(ProgressBarState {
@@ -766,6 +785,10 @@ fn show_indeterminate(app: &AppHandle) {
     }
 }
 
+#[cfg(mobile)]
+fn show_indeterminate(_app: &AppHandle) {}
+
+#[cfg(desktop)]
 fn hide_progress_bar(app: &AppHandle) {
     REPORTED.lock().take();
 
@@ -776,6 +799,9 @@ fn hide_progress_bar(app: &AppHandle) {
         });
     }
 }
+
+#[cfg(mobile)]
+fn hide_progress_bar(_app: &AppHandle) {}
 
 fn notify(app: &AppHandle, title: &str, body: &str) {
     let notifications = app.notification();

@@ -19,13 +19,19 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use log::{debug, warn};
+use log::debug;
+#[cfg(desktop)]
+use log::warn;
+#[cfg(desktop)]
 use url::Url;
 
 use super::error::{AnimeError, AnimeResult};
 use super::schema::{KazumiRule, MediaResolution};
+#[cfg(desktop)]
 use super::urls::normalize_episode_url;
-use super::{media, net};
+use super::media;
+#[cfg(desktop)]
+use super::net;
 
 /// How long a probe waits for the page to request media.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(25);
