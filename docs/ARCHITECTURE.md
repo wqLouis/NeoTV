@@ -224,6 +224,21 @@ player/+page.svelte:
                                               pre-fetches segments
 ```
 
+### 3.1 Video enhancement (planned — not implemented)
+
+Upscaling and frame-rate boost do not exist yet. The intended design is in
+[VSR_ARCHITECTURE.md](VSR_ARCHITECTURE.md) and is summarised as:
+
+- A Tauri-free `vsr` crate in `src-tauri/src/vsr/` (probe → plan → budget governor →
+  per-platform backends), plus a `player/` module that wraps libmpv with an explicit
+  `PresentationMode::{ChildSurface, Canvas}` switch.
+- Two attachment seams: mpv user shaders (`--glsl-shaders`, all platforms, ships first)
+  and a Rust-owned canvas that receives mpv's render-API output at source resolution
+  so vendor backends (NVIDIA D3D11 video-processor extension / RTX Video SDK, Intel
+  VPE, AMD AMF HQ Scaler, Apple MetalFX) can run in between.
+- Nothing is wired into the current hls.js player, and the mpv migration itself is a
+  prerequisite.
+
 ### 4. Segment Prefetcher (Preloader)
 
 The preloader proactively caches HLS segments in the background so they're available instantly when hls.js requests them.

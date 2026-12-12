@@ -75,12 +75,16 @@ cross-fade instead of snapping at a CSS breakpoint:
 | `≥ 48rem` | fine    | desktop sidebar + toolbar                           |
 
 The rail is the foldable grammar from the iPhone Duo reference: a glass capsule
-of 40px action circles pinned top-left, and the destination capsule pinned
-bottom-left, with the content column reserved (`padding-left: 4rem`). It never
-covers the last row the way the tab bar did. Rail and tab bar leave with
-`translateX(-130%)` / `translateY(150%)` plus opacity, the sidebar animates its
-width, and the content's padding transitions on the same curve — so rotating a
-tablet or resizing a window is a morph, not a repaint.
+of 44px action circles pinned top-left, and the destination capsule pinned
+bottom-left. Both capsules share `--rail-w` (a 44px target plus 6px of padding)
+and sit one page gutter inside the chrome edges, so the content column reserves
+`--chrome-edge + --rail-w` and keeps the same gutter between rail and content as
+it keeps on the right. The right edge also adds `--safe-right` / `--danger-side`,
+so a rounded or gesture-strip display never makes one side tighter than the
+other. The rail never covers the last row the way the tab bar did. Rail and tab
+bar leave with `translateX(-130%)` / `translateY(150%)` plus opacity, the
+sidebar animates its width, and the content's padding transitions on the same
+curve — so rotating a tablet or resizing a window is a morph, not a repaint.
 
 ### System insets and the gesture zones
 
@@ -96,23 +100,37 @@ activity (`MainActivity.kt`) reads `WindowInsets` and writes `--inset-*` /
 `--gesture-*` to the document root; both values are in CSS px, divided by the
 display density. iOS and every other platform keep using `env()`.
 
-| Token             | Meaning                                               |
-| ----------------- | ----------------------------------------------------- |
-| `--safe-*`        | status bar, navigation bar, display cutout            |
-| `--danger-side`   | back-swipe strips on the vertical edges               |
-| `--danger-bottom` | home-swipe strip on the bottom edge (≥ nav bar)       |
-| `--corner-radius` | radius of the rounded display corners (Android 12+)   |
-| `--corner-safe`   | half of it: how far edge-anchored chrome steps in     |
-| `--chrome-bottom` | where floating bottom chrome sits, clear of the strip |
-| `--chrome-edge`   | where fixed side chrome sits, clear of the strips     |
+| Token             | Meaning                                                 |
+| ----------------- | ------------------------------------------------------- |
+| `--safe-*`        | status bar, navigation bar, display cutout              |
+| `--danger-side`   | back-swipe strips on the vertical edges                 |
+| `--danger-bottom` | home-swipe strip on the bottom edge (≥ nav bar)         |
+| `--corner-radius` | radius of the rounded display corners (Android 12+)     |
+| `--corner-safe`   | half of it: how far edge-anchored chrome steps in       |
+| `--chrome-bottom` | where floating bottom chrome sits, clear of the nav bar |
+| `--chrome-edge`   | where fixed side chrome sits, clear of the strips       |
+| `--rail-w`        | width of a tablet rail capsule (44px target + padding)  |
 
 All of them are divided by `--ui-scale`, because `zoom` on the root scales the
 chrome but not `env()` or an inline px value.
 
 The toolbar starts below `--safe-top`, so the top-right settings button is never
-under the status bar or a cutout. The tab bar floats `--chrome-bottom` above the
-bottom edge and is inset by `--danger-side`, so scrubbing the selection pill
-cannot be read as a home or back swipe. Bars stay visible for the normal UI —
+under the status bar or a cutout. Its scroll-edge veil does not: it runs from
+the physical top of the window, across the status bar and the cutout, and only
+dissolves under the toolbar. Anchored to the toolbar it started with a hard line
+right below the status bar — sharp content above, frosted below — which read as
+the fade having been pushed down.
+
+The tab bar floats `--chrome-bottom` above the bottom edge and is inset by
+`--danger-side`, so scrubbing the selection pill cannot be read as a home or back
+swipe. `--chrome-bottom` clears the **navigation bar**, not the wider
+`systemGestures()` strip: the bar is what is drawn there and what a tap must not
+cover, while the extra strip reserves a _swipe_ — and the pill only takes
+horizontal drags, which the system does not claim at the bottom edge. Sizing the
+bar to the gesture strip is what floated the tab bar ~24px too high on devices
+that report a 48px strip around a 24px handle. Vertically swipeable surfaces
+(sheets) still pad themselves by `--danger-bottom`, and the back-swipe strips
+stay honoured on the sides. Bars stay visible for the normal UI —
 immersive mode is reserved for the player, which asks the host for it over the
 `NeoTVAndroid` bridge. Navigation items are 48 px targets; the tablet rail and
 its pill grew to 44 px for the same reason.
@@ -284,6 +302,39 @@ the search capsule and the circular buttons share one baseline.
   display size with its source/episode line, the large amber play between ±10s
   chips, the same timecode + scrubber row, then 选集 / 播放设置 pills with mute,
   volume, debug and fullscreen trailing.
+
+  The two states are never swapped, and they are not two different controls
+  either. Both layers stay mounted and everything cross-fades, but the play
+  button and the scrubber are _the same_ control in two places, so they fly:
+  when the state flips, each incoming copy is measured against the outgoing one
+  and plays a FLIP (`translate` + `scale`) out of its old box — the amber play
+  grows 36 → 56px on its way from the panel corner to the transport cluster, the
+  rail slides and widens 712 → 746px — while the scrim fades in over 320ms, the
+  copy rises 14px 60ms behind it, and the rest of the compact chrome steps out by
+  10px. Resuming plays the same move backwards, and the chrome waits 90ms so the
+  curtain is already lifting before the controls arrive. The back chip is not
+  duplicated: it lives outside both layers, because a chip that sits in the same
+  place in both states can only flicker if it is cross-faded. Both sides keep
+  `inert` on the layer that is not in play, so a hidden control never takes a tap
+  meant for the film.
+
+  The gesture grammar follows the same logic. A tap on the film reveals or hides
+  the chrome and nothing else — it never starts or stops the picture, so the
+  timecode can be read without losing your place. Space (or K) is the transport
+  key and works even while a control holds focus; Enter presses whatever control
+  is focused. A second tap on the same half inside 280ms seeks, and puts the
+  chrome back exactly as the first tap found it.
+
+  The player is the one screen that runs edge-to-edge in landscape, so its
+  layers use the same clearance tokens as the rest of the chrome: every floating
+  element steps in from `--safe-left/--safe-right` and `--corner-safe`, and the
+  curtain copy from a clamp that is at least the cutout — a corner arc cuts a
+  back chip in fullscreen exactly as it cuts the tab bar. Bars are hidden by the
+  player (immersive), so `--safe-top`/`--safe-bottom` are 0 there and only the
+  cutout and the corner radius do the work. Android also rotates the phone into
+  landscape while the picture is on screen and hands the screen back on exit
+  (`setOrientation` over the `NeoTVAndroid` bridge, `SENSOR_LANDSCAPE` so either
+  handedness works); 设置 → 播放 closes the door with 播放时横屏.
   `components/PlayerSlider` owns both sliders (progress and volume). It reads
   the pointer from the same track box the fill and thumb are drawn in — a
   native range input insets its track by half a thumb and drifts at the ends —
@@ -294,6 +345,7 @@ the search capsule and the circular buttons share one baseline.
   console log stream instead of a separate overlay. The settings sheet is
   scoped `.dark`: the player is always dark, so its sheet is too, even when the
   system is light.
+
 - `components/TrafficLights` — real window controls on Windows/Linux, 12px.
   The whole custom chrome is optional: 设置 → 系统窗口装饰 hands the frame back
   to the OS (`setDecorations`) and the lights disappear, leaving the 10px strip
@@ -350,6 +402,22 @@ Three durations, one curve family: `--dur-1` 90ms (press, menu), `--dur-2`
 - Dialogs animate with WAAPI, not CSS `allow-discrete`: the sheet fades and
   rises 8px in 200ms on open, and the close runs 150ms _before_ `dialog.close()`
   so WebKitGTK (no discrete `display` transitions) animates too.
+- Seeking answers with one glyph, not a sentence. A double tap (or double click)
+  on a half of the film darkens that half under a soft elliptical veil and puts
+  a 76px circle on it: double chevrons for the direction, the number of seconds
+  beneath with a 10px 秒 at 55% white. No verb — the chevrons carry it, and the
+  same unit answers the arrow keys and the ±10s chips in the centre. Repeated
+  taps on one side accumulate inside 900ms (10 → 20 → 30) instead of restarting,
+  and the circle pops on the spring curve (0.86 → 1.05 → 1) keyed on the new
+  total. The whole burst folds away by itself over 860ms, and a tap never wakes
+  the chrome, so seeking leaves the film alone.
+- Pause ⇄ play is a shared-element move, not a dissolve of two overlays: the
+  play button and the rail are measured before and after the state flip and
+  animated from the old box into the new one (FLIP, 420ms on the standard
+  `cubic-bezier(.32,.72,0,1)`), so the control the thumb just touched is the
+  control that arrives at the bigger size. The rail's `scaleX` stays within
+  1.05 of unity, so the timecodes never visibly stretch. Skipped entirely under
+  `prefers-reduced-motion`, where the state change itself carries the meaning.
 - Source sheets animate their own height (240ms) when skeletons turn into
   results, so loading never snaps the card.
 - Only `transform`, `scale`, `translate`, `opacity` and colour are animated;
@@ -361,12 +429,16 @@ the last row, tall enough to sit behind the tab bar, so a cut-off shelf reads as
 "more below" instead of a clipped image.
 
 Scroll edges: content keeps moving behind the chrome, so the boundary is a
-9px masked blur plus a 70% scrim that fades out over 72px (mask opaque to 38%,
-then dissolving). Nothing is fully hidden — a card passing under the toolbar is
-frosted, not erased. The lean profile keeps the scrim and drops the blur.
+5px masked blur plus a 40% scrim that dissolves over 72px, opaque across the
+status bar and the cutout so the veil starts at the physical top of the window
+(no shear line under the bars). Nothing is fully hidden — a card passing under
+the toolbar is frosted, not erased. The lean profile keeps the scrim and drops
+the blur.
 Scrollbars are themed on both engines (`scrollbar-width: thin` +
 `::-webkit-scrollbar`): 11px rail, transparent track, 5px rounded thumb in
-`--scrollbar`, brighter on hover.
+`--scrollbar`, brighter on hover. The gutter is only reserved for fine pointers;
+touch platforms use overlay scrollbars, so reserving a rail there would make the
+page's right gutter wider than its left one.
 
 ## States
 
