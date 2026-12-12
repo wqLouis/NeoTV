@@ -158,8 +158,11 @@ A **lean paint profile** (`<html data-perf="low">`) swaps every glass surface fo
 a solid one — sidebar, menus, toasts, toolbar scroll band, player chrome — drops
 the hero's blurred poster wash, disables pulses and View Transitions, and is the
 default on WebKitGTK/Linux, where shared-memory compositing makes
-`backdrop-filter` cost whole frames. 设置 → 外观 → 视觉效果 forces 自动 / 精简 /
-完整; the choice is applied before first paint from `app.html`.
+`backdrop-filter` cost whole frames. That default is about the _shared-memory_
+path: where the host keeps WebKitGTK's zero-copy DMABUF frames (see
+`docs/ARCHITECTURE.md`, Linux GPU), 完整 is affordable again and the user can
+have the glass. 设置 → 外观 → 视觉效果 forces 自动 / 精简 / 完整; the choice is
+applied before first paint from `app.html`.
 
 The sidebar is a floating glass panel (`.material-sidebar`: 76% material, 40px
 blur, hairline, panel elevation). Nothing scrolls beneath it, so the material

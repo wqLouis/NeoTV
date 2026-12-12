@@ -356,13 +356,35 @@ ranking (`get_network_id`, `speed_cache_load`, `test_source_speed`,
 `AccentColorMenu`, GNOME `accent-color`; `None` on Android/iOS so the app keeps
 its amber accent).
 
-Linux GPU: `webkit2gtk-nvidia-quirk` disables the DMABUF renderer on NVIDIA/X11
-(and NVIDIA explicit sync on Wayland), which puts WebKitGTK on shared-memory
-buffers. Pass `--disable-dmabuf-renderer` or `--disable-nv-explicit-sync` to
-force either workaround when diagnosing frame stalls, and `--keep-dmabuf` skips
-the workaround entirely so the NVIDIA GPU keeps the zero-copy DMABUF path (note:
-disabling the DMABUF renderer is not software rendering — WebKitGTK still
-composites on the GPU, it only copies frames through shared memory). The UI's
-lean paint profile is what keeps the compositing cost down in that mode. The source sheet probes every
-enabled API three at a time as results arrive, re-ranks the list on each
-result, and persists the measurements per network.
+Linux GPU: `src-tauri/src/linux_gpu.rs` picks WebKitGTK's render path before the
+webview starts, using `webkit2gtk-nvidia-quirk` for the detection.
+
+The quirk crate disables the DMABUF renderer on NVIDIA/X11 and, unconditionally,
+on tiling Wayland compositors, and disables NVIDIA explicit sync on strict or
+older Wayland hosts. The DMABUF arm is a crash guard, but it is also the
+expensive path: WebKitGTK then hands frames over through shared memory, so every
+frame is a full-window CPU copy — ~33 MB per frame on a maximised 4K window,
+which no amount of CSS wins back.
+
+So the Hyprland arm is now conditional. It exists for WebKitGTK's missing Wayland
+acquire point ([bug #280210](https://bugs.webkit.org/show_bug.cgi?id=280210)) and
+for drivers that only had the classic `egl-wayland` platform; neither holds on a
+current stack. When the host reports an NVIDIA primary GPU, a Wayland session
+with a tiling compositor, **WebKitGTK ≥ 2.48** (acquire point) and an NVIDIA
+driver **≥ 560** whose selected `egl-wayland2` platform is in play, the
+zero-copy DMABUF path is kept. Everything else — X11, older WebKitGTK, older
+drivers, strict-sync compositors — still gets the workaround, unchanged.
+
+Escapes, for support and for anyone whose compositor disagrees:
+`--disable-dmabuf-renderer` or `NEOTV_WEBKIT=shm` forces the safe shared-memory
+path, `--keep-dmabuf` or `NEOTV_WEBKIT=dmabuf` keeps the GPU path regardless, and
+`--disable-nv-explicit-sync` forces that arm. The decision is logged at `info`
+level on every start, with the reason it went either way.
+
+Disabling the DMABUF renderer is not software rendering — WebKitGTK still
+composites on the GPU, it only copies frames through shared memory. The UI's
+lean paint profile (below) keeps that mode usable; with the zero-copy path kept,
+设置 → 外观 → 视觉效果 → 完整 is affordable again.
+
+The source sheet probes every enabled API three at a time as results arrive,
+re-ranks the list on each result, and persists the measurements per network.

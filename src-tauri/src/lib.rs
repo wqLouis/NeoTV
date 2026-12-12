@@ -8,6 +8,8 @@ mod error;
 #[cfg(target_os = "linux")]
 mod gst_check;
 mod http;
+#[cfg(target_os = "linux")]
+mod linux_gpu;
 mod m3u8;
 mod network;
 mod preloader;
@@ -31,7 +33,7 @@ const CACHE_DIR_NAME: &str = "cache";
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "linux")]
-    prepare_linux_webview();
+    linux_gpu::prepare();
 
     tauri::Builder::default()
         .plugin(logger())
@@ -118,49 +120,5 @@ fn log_level() -> log::LevelFilter {
         log::LevelFilter::Debug
     } else {
         log::LevelFilter::Info
-    }
-}
-
-/// Works around the blank white window produced by WebKitGTK on NVIDIA
-/// proprietary drivers, and enables HLS playback through GStreamer.
-#[cfg(target_os = "linux")]
-fn prepare_linux_webview() {
-    /*
-     * Auto-detect NVIDIA + session type, but let users override on the command
-     * line when frames stall: `--disable-dmabuf-renderer` forces the shared
-     * memory path, `--disable-nv-explicit-sync` is the Wayland counterpart.
-     * Both are sessions where backdrop-filter becomes very expensive, which is
-     * what the UI's lean paint profile compensates for.
-     */
-    let args: Vec<String> = std::env::args().collect();
-    let force_dmabuf = args.iter().any(|arg| arg == "--disable-dmabuf-renderer");
-    let force_nv_sync = args.iter().any(|arg| arg == "--disable-nv-explicit-sync");
-    let keep_dmabuf = args.iter().any(|arg| arg == "--keep-dmabuf");
-
-    if keep_dmabuf {
-        /*
-         * Opt out of the automatic workaround: the NVIDIA GPU keeps the DMABUF
-         * path (hardware frames, no copy). On Hyprland this can hit the missing
-         * acquire-point protocol error, so it is an explicit choice.
-         */
-        info!("DMABUF renderer kept (--keep-dmabuf); no NVIDIA workaround applied");
-    } else {
-        webkit2gtk_nvidia_quirk::apply_workaround_with_options(
-            webkit2gtk_nvidia_quirk::ApplyWorkaroundOptions::default()
-                .force_disable_dmabuf(force_dmabuf)
-                .force_disable_nv_explicit_sync(force_nv_sync),
-        );
-    }
-
-    info!(
-        "GPU workaround applied: {:?} (dmabuf renderer disabled: {:?}, NVIDIA explicit sync disabled: {:?})",
-        webkit2gtk_nvidia_quirk::needs_workaround(),
-        std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").ok(),
-        std::env::var("__NV_DISABLE_EXPLICIT_SYNC").ok()
-    );
-
-    // SAFETY: called before any other thread reads the environment.
-    unsafe {
-        std::env::set_var("WEBKIT_GST_ENABLE_HLS_SUPPORT", "1");
     }
 }
