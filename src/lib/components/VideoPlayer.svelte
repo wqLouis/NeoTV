@@ -15,6 +15,7 @@
 	import type { HlsConfig } from 'hls.js';
 	import PlayerControls from './PlayerControls.svelte';
 	import PlayerSettingsPopup from './PlayerSettingsPopup.svelte';
+	import Spinner from '#lib/ui/Spinner.svelte';
 
 	interface Episode {
 		episode: string;
@@ -817,63 +818,19 @@
 	tabindex="0"
 	aria-label={playing ? '暂停视频' : '播放视频'}
 >
-	{#if loading}
-		<div class="absolute inset-0 z-10 flex items-center justify-center">
+	{#if loading || waiting}
+		<div class="pointer-events-none absolute inset-0 z-10 grid place-items-center">
 			<div
-				class="grid size-12 place-items-center rounded-full border border-white/12 bg-white/8 text-white backdrop-blur-md"
-				role="status"
-				aria-label="正在载入视频"
+				class="player-chrome grid size-11 place-items-center rounded-full bg-[var(--player-chrome)] text-white"
 			>
-				<svg viewBox="0 0 24 24" fill="none" class="size-6 animate-spin" aria-hidden="true">
-					<circle
-						cx="12"
-						cy="12"
-						r="9"
-						stroke="currentColor"
-						stroke-opacity="0.25"
-						stroke-width="2.5"
-					/>
-					<path
-						d="M21 12a9 9 0 0 0-9-9"
-						stroke="currentColor"
-						stroke-width="2.5"
-						stroke-linecap="round"
-					/>
-				</svg>
-			</div>
-		</div>
-	{:else if waiting}
-		<div
-			class="pointer-events-none absolute inset-0 z-10 grid place-items-center"
-			role="status"
-			aria-label="正在缓冲"
-		>
-			<div
-				class="grid size-11 place-items-center rounded-full border border-white/12 bg-[var(--player-chrome)] text-white backdrop-blur-md"
-			>
-				<svg viewBox="0 0 24 24" fill="none" class="size-5 animate-spin" aria-hidden="true">
-					<circle
-						cx="12"
-						cy="12"
-						r="9"
-						stroke="currentColor"
-						stroke-opacity="0.25"
-						stroke-width="2.5"
-					/>
-					<path
-						d="M21 12a9 9 0 0 0-9-9"
-						stroke="currentColor"
-						stroke-width="2.5"
-						stroke-linecap="round"
-					/>
-				</svg>
+				<Spinner class="size-5" label={loading ? '正在载入视频' : '正在缓冲'} />
 			</div>
 		</div>
 	{/if}
 
 	{#if error}
 		<div
-			class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-black/80 px-6 text-center text-white"
+			class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-black/75 px-6 text-center text-white"
 			role="alert"
 		>
 			<div class="mb-1 grid size-12 place-items-center rounded-full bg-white/10">
@@ -884,14 +841,14 @@
 			<div class="mt-3 flex items-center gap-2">
 				<button
 					type="button"
-					class="press h-9 rounded-full bg-accent px-5 text-[13px] font-semibold text-accent-label hover:brightness-105"
+					class="press h-9 rounded-full bg-accent px-5 text-[13px] font-semibold text-accent-label shadow-float hover:brightness-105"
 					onclick={retryPlayback}
 				>
 					重试
 				</button>
 				<button
 					type="button"
-					class="press h-9 rounded-full border border-white/14 bg-white/10 px-5 text-[13px] font-medium text-white hover:bg-white/16"
+					class="player-chrome press h-9 rounded-full bg-[var(--player-chrome)] px-5 text-[13px] font-medium text-white/85 hover:bg-white/14 hover:text-white"
 					onclick={() => onReturn?.()}
 				>
 					返回
@@ -906,7 +863,7 @@
 			aria-live="polite"
 		>
 			<div
-				class="animate-rise flex items-center gap-1.5 rounded-full border border-white/12 bg-[var(--player-chrome)] px-4 py-2 text-[12.5px] font-semibold text-white shadow-float backdrop-blur-xl"
+				class="animate-rise player-chrome flex items-center gap-1.5 rounded-full bg-[var(--player-chrome)] px-4 py-2 text-[12.5px] font-semibold text-white"
 			>
 				{#if seekFeedback.delta < 0}
 					<ArrowCounterClockwise size={15} weight="bold" aria-hidden="true" />

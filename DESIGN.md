@@ -268,19 +268,32 @@ the search capsule and the circular buttons share one baseline.
 - Filter sheet — compact widths fold 类型/地区/评分 into one 筛选 button that
   opens a bottom sheet of 36px chips; the selected filters come back as
   removable chips above the grid. Desktop keeps the three selects.
-- `components/PlayerControls` — floating chrome over video in two states. While
-  playing: a 36px back circle, a centred title/source pill and a 选集 capsule
-  (the menu button, same Liquid Glass anatomy as the toolbar capsules), plus one
-  compact transport panel with the amber scrubber, buffered range, remaining
-  time, amber play, ±10s, volume, debug and fullscreen. Pausing opens the
-  curtain over a bottom and left gradient: the title at display size with its
-  source/episode line, the large amber play between ±10s circles, a full-width
-  scrubber with elapsed and total time, then 选集 / 播放设置 capsules with mute,
-  volume, debug and fullscreen trailing. The chrome material is
-  `--player-chrome` (72% black); the lean profile makes it solid. The scrubber
-  shows a hover time and is keyboard-operable; debug opens a panel with preload
-  stats, worker chips and the live console log stream instead of a separate
-  overlay.
+- `components/PlayerControls` — floating chrome over video in two states, one
+  control language: the `player-chrome` material (`.player-chrome` carries the
+  specular line, the hairline ring and float elevation over
+  `bg-[var(--player-chrome)]`, 72% black; the lean profile makes it solid),
+  36px chips on a mouse growing to 44px under `pointer: coarse` (the tablet is
+  the primary device), fully rounded pills for labelled actions (36/44 tall,
+  12.5px/600 label, 14px bold glyphs) and one amber play. While playing: the
+  back chip, a title/source pill centred on the window — not on the space left
+  over by two unequal button groups — the 选集 chip and 播放设置, plus one compact
+  transport panel capped at 46rem and centred, so a portrait tablet never gets
+  an 800px remote. The panel is timecodes + scrubber, then play, ±10s, mute,
+  volume, debug and fullscreen.
+  Pausing opens the curtain over a bottom and left gradient: the title at
+  display size with its source/episode line, the large amber play between ±10s
+  chips, the same timecode + scrubber row, then 选集 / 播放设置 pills with mute,
+  volume, debug and fullscreen trailing.
+  `components/PlayerSlider` owns both sliders (progress and volume). It reads
+  the pointer from the same track box the fill and thumb are drawn in — a
+  native range input insets its track by half a thumb and drifts at the ends —
+  so the thumb is always under the cursor at any UI scale. Pointers preview
+  (elapsed label and hover capsule follow, the video seeks once on release),
+  the thumb is always visible, `role="slider"` takes arrows/PageUp/PageDown/
+  Home/End. Debug opens a panel with preload stats, worker chips and the live
+  console log stream instead of a separate overlay. The settings sheet is
+  scoped `.dark`: the player is always dark, so its sheet is too, even when the
+  system is light.
 - `components/TrafficLights` — real window controls on Windows/Linux, 12px.
   The whole custom chrome is optional: 设置 → 系统窗口装饰 hands the frame back
   to the OS (`setDecorations`) and the lights disappear, leaving the 10px strip

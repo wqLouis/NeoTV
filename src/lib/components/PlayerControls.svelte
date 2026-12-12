@@ -15,6 +15,7 @@
 		X
 	} from 'phosphor-svelte';
 	import { formatDuration } from '#lib/utils/format';
+	import PlayerSlider from './PlayerSlider.svelte';
 
 	interface CacheStats {
 		count: number;
@@ -97,61 +98,39 @@
 		onStopPreloader
 	}: Props = $props();
 
-	/* Scrubbing previews the target time locally instead of mutating a prop. */
-	let dragTime = $state<number | null>(null);
-	let dragging = $state(false);
-	let hoverTime = $state<number | null>(null);
-	let barEl = $state<HTMLDivElement | null>(null);
+	/* Scrubbing previews locally; the player commits once on release. */
+	let previewTime = $state<number | null>(null);
 
-	const shownTime = $derived(dragTime ?? currentTime);
-	const playedPct = $derived(duration > 0 ? Math.min(100, (shownTime / duration) * 100) : 0);
-	const bufferedPct = $derived(
-		duration > 0 ? Math.min(100, Math.max(playedPct, (buffered / duration) * 100)) : 0
-	);
+	const shownTime = $derived(previewTime ?? currentTime);
 	const remaining = $derived(duration > 0 ? Math.max(0, duration - shownTime) : 0);
 	const paused = $derived(!playing);
 	const hasEpisodes = $derived(episodeCount > 0);
 	const metaLine = $derived([sourceName, episodeLabel].filter(Boolean).join(' · '));
-
-	const chrome = 'border border-white/12 bg-[var(--player-chrome)] shadow-float backdrop-blur-xl';
-	const iconButton =
-		'press grid place-items-center rounded-full text-white/85 transition-colors hover:bg-white/14 hover:text-white';
-	const pill =
-		'press inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-white/12 bg-[var(--player-chrome)] px-3.5 text-[12.5px] font-semibold text-white/90 shadow-float backdrop-blur-xl transition-colors hover:bg-white/14 hover:text-white';
-
 	const hudVisible = $derived(showControls && ready && !showSettings);
+
+	/*
+	 * One chrome language for every control over the film: the same player
+	 * material, the same 36px chip on a mouse and 44px under a finger, the same
+	 * fully rounded pills with a 12.5px/600 label and bold Phosphor glyphs.
+	 */
+	const chrome = 'player-chrome bg-[var(--player-chrome)]';
+	const icon = 'size-4 pointer-coarse:size-[18px]';
+	const chip =
+		'press pointer-events-auto grid size-9 place-items-center rounded-full text-white/85 transition-colors hover:bg-white/14 hover:text-white pointer-coarse:size-11 ' +
+		chrome;
+	const pill =
+		'press pointer-events-auto inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-semibold text-white/90 transition-colors hover:bg-white/14 hover:text-white pointer-coarse:h-11 pointer-coarse:px-4 ' +
+		chrome;
+	const playButton =
+		'press pointer-events-auto grid size-9 place-items-center rounded-full bg-accent text-accent-label shadow-float transition-[filter] hover:brightness-105 pointer-coarse:size-11';
+	const surfaceButton =
+		'tap press pointer-events-auto grid size-7 place-items-center rounded-full text-white/70 transition-colors hover:bg-white/12 hover:text-white';
 
 	function formatBytes(bytes: number): string {
 		if (bytes < 1024) return `${bytes} B`;
 		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
 		if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 		return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
-	}
-
-	function handleScrubStart() {
-		dragging = true;
-		dragTime = currentTime;
-	}
-
-	function handleScrub(value: number) {
-		dragTime = value;
-		onSeek(value);
-	}
-
-	function handleScrubEnd() {
-		dragging = false;
-		dragTime = null;
-	}
-
-	function handleBarMove(event: PointerEvent) {
-		const rect = barEl?.getBoundingClientRect();
-		if (!rect || rect.width === 0 || duration <= 0) return;
-		const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-		hoverTime = ratio * duration;
-	}
-
-	function clearHover() {
-		hoverTime = null;
 	}
 </script>
 
@@ -183,14 +162,9 @@
 				aria-hidden="true"
 			></div>
 
-			<div class="absolute top-3 left-3 z-20">
-				<button
-					type="button"
-					class="pointer-events-auto {chrome} {iconButton} size-9"
-					aria-label="返回"
-					onclick={() => onReturn?.()}
-				>
-					<CaretLeft size={15} weight="bold" aria-hidden="true" />
+			<div class="absolute inset-x-0 top-0 z-20 p-3">
+				<button type="button" class={chip} aria-label="返回" onclick={() => onReturn?.()}>
+					<CaretLeft class={icon} weight="bold" aria-hidden="true" />
 				</button>
 			</div>
 
@@ -209,17 +183,17 @@
 				{/if}
 
 				<!-- Primary transport: back 10, play, forward 10. -->
-				<div class="mt-4 flex items-center gap-2.5">
+				<div class="mt-5 flex items-center gap-3">
 					<button
 						type="button"
-						class="pointer-events-auto {chrome} {iconButton} size-11"
+						class={chip}
 						aria-label="快退 10 秒"
 						title="快退 10 秒（←）"
 						onclick={() => onSeekRelative?.(-10)}
 					>
-						<span class="flex flex-col items-center gap-[3px]">
-							<ArrowCounterClockwise size={17} weight="bold" aria-hidden="true" />
-							<span class="text-[8px] leading-none font-bold tracking-tight">10</span>
+						<span class="flex flex-col items-center gap-0.5">
+							<ArrowCounterClockwise class={icon} weight="bold" aria-hidden="true" />
+							<span class="tnum text-[8px] leading-none font-bold">10</span>
 						</span>
 					</button>
 
@@ -230,54 +204,56 @@
 						onclick={onTogglePlay}
 					>
 						{#if playing}
-							<Pause size={22} weight="fill" aria-hidden="true" />
+							<Pause size={20} weight="fill" aria-hidden="true" />
 						{:else}
-							<Play size={22} weight="fill" class="ml-0.5" aria-hidden="true" />
+							<Play size={20} weight="fill" class="ml-0.5" aria-hidden="true" />
 						{/if}
 					</button>
 
 					<button
 						type="button"
-						class="pointer-events-auto {chrome} {iconButton} size-11"
+						class={chip}
 						aria-label="快进 10 秒"
 						title="快进 10 秒（→）"
 						onclick={() => onSeekRelative?.(10)}
 					>
-						<span class="flex flex-col items-center gap-[3px]">
-							<ArrowClockwise size={17} weight="bold" aria-hidden="true" />
-							<span class="text-[8px] leading-none font-bold tracking-tight">10</span>
+						<span class="flex flex-col items-center gap-0.5">
+							<ArrowClockwise class={icon} weight="bold" aria-hidden="true" />
+							<span class="tnum text-[8px] leading-none font-bold">10</span>
 						</span>
 					</button>
 				</div>
 
-				<!-- Scrubber: track spans the frame, thumb only appears on intent. -->
-				<div class="mt-5">
-					{@render scrubber(false)}
-					<div class="mt-1.5 flex items-baseline justify-between text-[11.5px] text-white/65">
-						<span class="tnum font-medium text-white/80">{formatDuration(shownTime)}</span>
-						<span class="tnum font-medium">
-							{duration > 0 ? formatDuration(duration) : '--:--'}
-						</span>
-					</div>
+				<!-- Scrubber: the same row as the compact panel, scaled to the curtain. -->
+				<div class="mt-6 flex items-center gap-3">
+					<span class="tnum w-12 shrink-0 text-[11px] font-medium text-white/72">
+						{formatDuration(shownTime)}
+					</span>
+					<PlayerSlider
+						value={shownTime}
+						max={duration}
+						{buffered}
+						label="播放进度"
+						valueText="{formatDuration(shownTime)} / {formatDuration(duration)}"
+						formatTime={formatDuration}
+						onPreview={(value) => (previewTime = value)}
+						onCommit={onSeek}
+						class="min-w-0 flex-1"
+					/>
+					<span class="tnum w-12 shrink-0 text-right text-[11px] font-medium text-white/72">
+						{duration > 0 ? formatDuration(duration) : '--:--'}
+					</span>
 				</div>
 
 				<!-- What Netflix puts in More Info / Episodes, using our own actions. -->
 				<div class="mt-4 flex flex-wrap items-center gap-2">
 					{#if hasEpisodes}
-						<button
-							type="button"
-							class="pointer-events-auto {pill}"
-							onclick={() => onOpenEpisodes?.()}
-						>
+						<button type="button" class={pill} onclick={() => onOpenEpisodes?.()}>
 							<ListDashes size={14} weight="bold" aria-hidden="true" />
 							选集
 						</button>
 					{/if}
-					<button
-						type="button"
-						class="pointer-events-auto {pill}"
-						onclick={() => onOpenSettings?.()}
-					>
+					<button type="button" class={pill} onclick={() => onOpenSettings?.()}>
 						<Sliders size={14} weight="bold" aria-hidden="true" />
 						播放设置
 					</button>
@@ -285,54 +261,51 @@
 					<div class="ml-auto flex items-center gap-1.5">
 						<button
 							type="button"
-							class="pointer-events-auto {chrome} {iconButton} size-9"
+							class={chip}
 							aria-label={muted ? '取消静音' : '静音'}
 							onclick={onToggleMute}
 						>
 							{#if muted || volume === 0}
-								<SpeakerSlash size={15} aria-hidden="true" />
+								<SpeakerSlash class={icon} weight="bold" aria-hidden="true" />
 							{:else}
-								<SpeakerHigh size={15} aria-hidden="true" />
+								<SpeakerHigh class={icon} weight="bold" aria-hidden="true" />
 							{/if}
 						</button>
-						<input
-							type="range"
-							aria-label="音量"
-							min="0"
-							max="1"
-							step="0.01"
-							value={muted ? 0 : volume}
-							oninput={(event) => onVolumeChange(parseFloat(event.currentTarget.value))}
-							class="hidden h-6 w-20 cursor-pointer appearance-none bg-transparent outline-none sm:block
-								[&::-moz-range-thumb]:size-2.5 [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-white
-								[&::-moz-range-track]:h-1 [&::-moz-range-track]:rounded-full [&::-moz-range-track]:bg-white/28
-								[&::-webkit-slider-runnable-track]:h-1 [&::-webkit-slider-runnable-track]:rounded-full [&::-webkit-slider-runnable-track]:bg-white/28
-								[&::-webkit-slider-thumb]:mt-[-3px] [&::-webkit-slider-thumb]:size-2.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white"
-						/>
+						<div class="hidden w-20 shrink-0 sm:block">
+							<PlayerSlider
+								value={muted ? 0 : volume}
+								max={1}
+								label="音量"
+								variant="volume"
+								keyStep={0.05}
+								keyStepShift={0.1}
+								onInput={onVolumeChange}
+								onCommit={onVolumeChange}
+								class="w-full"
+							/>
+						</div>
 						{#if onToggleDebug}
 							<button
 								type="button"
-								class="pointer-events-auto {chrome} {iconButton} size-9 {showDebug
-									? 'bg-white/16 text-white'
-									: ''}"
+								class="{chip} {showDebug ? 'bg-white/16 text-white' : 'hidden sm:grid'}"
 								aria-label="播放器调试信息"
 								aria-pressed={showDebug}
 								onclick={onToggleDebug}
 							>
-								<Bug size={15} aria-hidden="true" />
+								<Bug class={icon} weight="bold" aria-hidden="true" />
 							</button>
 						{/if}
 						{#if showFullscreenButton}
 							<button
 								type="button"
-								class="pointer-events-auto {chrome} {iconButton} size-9"
+								class={chip}
 								aria-label={fullscreen ? '退出全屏' : '全屏'}
 								onclick={onToggleFullscreen}
 							>
 								{#if fullscreen}
-									<ArrowsInSimple size={15} aria-hidden="true" />
+									<ArrowsInSimple class={icon} weight="bold" aria-hidden="true" />
 								{:else}
-									<ArrowsOutSimple size={15} aria-hidden="true" />
+									<ArrowsOutSimple class={icon} weight="bold" aria-hidden="true" />
 								{/if}
 							</button>
 						{/if}
@@ -342,25 +315,23 @@
 		</div>
 	{:else}
 		<!-- Top chrome while playing: floating capsules, not a full-width bar. -->
-		<header class="pointer-events-none absolute inset-x-0 top-0 flex items-start gap-2 p-3">
-			<button
-				type="button"
-				class="pointer-events-auto {chrome} {iconButton} size-11"
-				aria-label="返回"
-				onclick={() => onReturn?.()}
-			>
-				<CaretLeft size={19} weight="bold" aria-hidden="true" />
+		<header class="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start gap-2 p-3">
+			<button type="button" class={chip} aria-label="返回" onclick={() => onReturn?.()}>
+				<CaretLeft class={icon} weight="bold" aria-hidden="true" />
 			</button>
 
+			<!--
+				The title pill is centred on the window, not on the space left over
+				by two unequal button groups, and it never eats a play/pause tap.
+			-->
 			{#if title && hudVisible}
 				<div
-					class="{chrome} pointer-events-auto mx-auto flex max-w-[26rem] min-w-0 flex-col items-center rounded-full px-4 py-1.5"
+					class="{chrome} pointer-events-none absolute inset-x-0 top-3 mx-auto flex h-9 w-fit max-w-[min(26rem,calc(100%_-_14rem))] items-center gap-2 rounded-full px-4 pointer-coarse:h-11"
 				>
-					<p class="w-full truncate text-center text-[12.5px] font-semibold text-white">{title}</p>
+					<p class="min-w-0 truncate text-[12.5px] font-semibold text-white">{title}</p>
 					{#if metaLine}
-						<p class="w-full truncate text-center text-[11px] text-white/70">
-							{metaLine}
-						</p>
+						<span class="size-1 shrink-0 rounded-full bg-white/30" aria-hidden="true"></span>
+						<p class="min-w-0 truncate text-[11.5px] text-white/72">{metaLine}</p>
 					{/if}
 				</div>
 			{/if}
@@ -369,132 +340,141 @@
 				{#if hasEpisodes}
 					<button
 						type="button"
-						class="{chrome} {iconButton} size-11"
+						class={chip}
 						aria-label="选集"
 						aria-haspopup="dialog"
 						onclick={() => onOpenEpisodes?.()}
 					>
-						<ListDashes size={20} weight="bold" aria-hidden="true" />
+						<ListDashes class={icon} weight="bold" aria-hidden="true" />
 					</button>
 				{/if}
 				<button
 					type="button"
-					class="{chrome} {iconButton} size-11"
+					class={chip}
 					aria-label="播放设置"
 					aria-haspopup="dialog"
 					onclick={() => onOpenSettings?.()}
 				>
-					<Sliders size={20} weight="bold" aria-hidden="true" />
+					<Sliders class={icon} weight="bold" aria-hidden="true" />
 				</button>
 			</div>
 		</header>
 
-		<!-- Compact transport panel. -->
+		<!-- Compact transport panel: timecodes, scrubber, transport. -->
 		<div class="pointer-events-none absolute inset-x-0 bottom-0 p-3">
-			<div class="{chrome} pointer-events-auto rounded-[16px] px-3 pt-2.5 pb-2">
-				<div class="flex items-center gap-2.5">
-					<span class="tnum w-10 shrink-0 text-[11px] font-medium text-white/70">
+			<div
+				class="{chrome} pointer-events-auto mx-auto w-full max-w-[46rem] rounded-[16px] px-3 pt-3 pb-2"
+			>
+				<div class="flex items-center gap-3">
+					<span class="tnum w-12 shrink-0 text-[11px] font-medium text-white/72">
 						{formatDuration(shownTime)}
 					</span>
-					{@render scrubber(true)}
-					<span class="tnum w-10 shrink-0 text-right text-[11px] font-medium text-white/70">
+					<PlayerSlider
+						value={shownTime}
+						max={duration}
+						{buffered}
+						label="播放进度"
+						valueText="{formatDuration(shownTime)} / {formatDuration(duration)}"
+						formatTime={formatDuration}
+						onPreview={(value) => (previewTime = value)}
+						onCommit={onSeek}
+						class="min-w-0 flex-1"
+					/>
+					<span class="tnum w-12 shrink-0 text-right text-[11px] font-medium text-white/72">
 						{duration > 0 ? `-${formatDuration(remaining)}` : '--:--'}
 					</span>
 				</div>
 
-				<div class="mt-1.5 flex items-center gap-1">
+				<div class="mt-1 flex items-center gap-1.5">
 					<button
 						type="button"
-						class="press grid size-9 place-items-center rounded-full bg-accent text-accent-label transition-[filter] hover:brightness-105"
+						class={playButton}
 						aria-label={playing ? '暂停' : '播放'}
 						onclick={onTogglePlay}
 					>
 						{#if playing}
-							<Pause size={15} weight="fill" aria-hidden="true" />
+							<Pause size={17} weight="fill" aria-hidden="true" />
 						{:else}
-							<Play size={15} weight="fill" class="ml-0.5" aria-hidden="true" />
+							<Play size={17} weight="fill" class="ml-0.5" aria-hidden="true" />
 						{/if}
 					</button>
 
 					<button
 						type="button"
-						class="{iconButton} size-9"
+						class={chip}
 						aria-label="快退 10 秒"
 						title="快退 10 秒（←）"
 						onclick={() => onSeekRelative?.(-10)}
 					>
-						<span class="flex flex-col items-center gap-[2px]">
-							<ArrowCounterClockwise size={14} weight="bold" aria-hidden="true" />
-							<span class="text-[6.5px] leading-none font-bold">10</span>
+						<span class="flex flex-col items-center gap-0.5">
+							<ArrowCounterClockwise class={icon} weight="bold" aria-hidden="true" />
+							<span class="tnum text-[8px] leading-none font-bold">10</span>
 						</span>
 					</button>
 					<button
 						type="button"
-						class="{iconButton} size-9"
+						class={chip}
 						aria-label="快进 10 秒"
 						title="快进 10 秒（→）"
 						onclick={() => onSeekRelative?.(10)}
 					>
-						<span class="flex flex-col items-center gap-[2px]">
-							<ArrowClockwise size={14} weight="bold" aria-hidden="true" />
-							<span class="text-[6.5px] leading-none font-bold">10</span>
+						<span class="flex flex-col items-center gap-0.5">
+							<ArrowClockwise class={icon} weight="bold" aria-hidden="true" />
+							<span class="tnum text-[8px] leading-none font-bold">10</span>
 						</span>
 					</button>
 
-					<div class="ml-1 flex items-center gap-1">
+					<div class="ml-1.5 flex items-center gap-1.5">
 						<button
 							type="button"
-							class="{iconButton} size-9"
+							class={chip}
 							aria-label={muted ? '取消静音' : '静音'}
 							onclick={onToggleMute}
 						>
 							{#if muted || volume === 0}
-								<SpeakerSlash size={15} aria-hidden="true" />
+								<SpeakerSlash class={icon} weight="bold" aria-hidden="true" />
 							{:else}
-								<SpeakerHigh size={15} aria-hidden="true" />
+								<SpeakerHigh class={icon} weight="bold" aria-hidden="true" />
 							{/if}
 						</button>
-						<input
-							type="range"
-							aria-label="音量"
-							min="0"
-							max="1"
-							step="0.01"
-							value={muted ? 0 : volume}
-							oninput={(event) => onVolumeChange(parseFloat(event.currentTarget.value))}
-							class="hidden h-6 w-20 cursor-pointer appearance-none bg-transparent outline-none sm:block
-								[&::-moz-range-thumb]:size-2.5 [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-white
-								[&::-moz-range-track]:h-1 [&::-moz-range-track]:rounded-full [&::-moz-range-track]:bg-white/28
-								[&::-webkit-slider-runnable-track]:h-1 [&::-webkit-slider-runnable-track]:rounded-full [&::-webkit-slider-runnable-track]:bg-white/28
-								[&::-webkit-slider-thumb]:mt-[-3px] [&::-webkit-slider-thumb]:size-2.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white"
-						/>
+						<div class="hidden w-20 shrink-0 sm:block">
+							<PlayerSlider
+								value={muted ? 0 : volume}
+								max={1}
+								label="音量"
+								variant="volume"
+								keyStep={0.05}
+								keyStepShift={0.1}
+								onInput={onVolumeChange}
+								onCommit={onVolumeChange}
+								class="w-full"
+							/>
+						</div>
 					</div>
 
-					<div class="ml-auto flex items-center gap-1">
+					<div class="ml-auto flex items-center gap-1.5">
 						{#if onToggleDebug}
 							<button
 								type="button"
-								class="{iconButton} size-9 {showDebug
-									? 'bg-white/16 text-white'
-									: 'hidden sm:grid'}"
+								class="{chip} {showDebug ? 'bg-white/16 text-white' : 'hidden sm:grid'}"
 								aria-label="播放器调试信息"
 								aria-pressed={showDebug}
 								onclick={onToggleDebug}
 							>
-								<Bug size={15} aria-hidden="true" />
+								<Bug class={icon} weight="bold" aria-hidden="true" />
 							</button>
 						{/if}
 						{#if showFullscreenButton}
 							<button
 								type="button"
-								class="{iconButton} size-9"
+								class={chip}
 								aria-label={fullscreen ? '退出全屏' : '全屏'}
 								onclick={onToggleFullscreen}
 							>
 								{#if fullscreen}
-									<ArrowsInSimple size={14} aria-hidden="true" />
+									<ArrowsInSimple class={icon} weight="bold" aria-hidden="true" />
 								{:else}
-									<ArrowsOutSimple size={14} aria-hidden="true" />
+									<ArrowsOutSimple class={icon} weight="bold" aria-hidden="true" />
 								{/if}
 							</button>
 						{/if}
@@ -506,18 +486,14 @@
 
 	{#if showDebug}
 		<div
-			class="{chrome} pointer-events-auto absolute top-14 right-3 z-50 max-h-[min(70dvh,28rem)] w-[19rem] overflow-y-auto overscroll-contain rounded-[14px] p-3"
+			class="{chrome} pointer-events-auto absolute top-16 right-3 z-50 max-h-[min(70dvh,28rem)] w-[19rem] overflow-y-auto overscroll-contain rounded-[16px] p-3"
 			role="region"
 			aria-label="播放器调试"
 		>
 			<div class="mb-2 flex items-center justify-between">
-				<span class="text-[12px] font-semibold text-white">预加载</span>
-				<button
-					class="press grid size-6 place-items-center rounded-full text-white/70 hover:bg-white/12 hover:text-white"
-					aria-label="关闭调试信息"
-					onclick={onToggleDebug}
-				>
-					<X size={11} weight="bold" aria-hidden="true" />
+				<span class="text-[12.5px] font-semibold text-white">预加载</span>
+				<button class={surfaceButton} aria-label="关闭调试信息" onclick={onToggleDebug}>
+					<X size={12} weight="bold" aria-hidden="true" />
 				</button>
 			</div>
 
@@ -537,13 +513,13 @@
 
 			<div class="mb-2 flex gap-1.5">
 				<button
-					class="press h-7 flex-1 rounded-[7px] bg-white/10 text-[11.5px] font-medium text-white hover:bg-white/16"
+					class="press h-7 flex-1 rounded-full bg-white/10 text-[11.5px] font-medium text-white/85 hover:bg-white/16 hover:text-white"
 					onclick={onUpdateCacheStats}
 				>
 					刷新
 				</button>
 				<button
-					class="press h-7 flex-1 rounded-[7px] bg-white/10 text-[11.5px] font-medium text-white hover:bg-white/16"
+					class="press h-7 flex-1 rounded-full bg-white/10 text-[11.5px] font-medium text-white/85 hover:bg-white/16 hover:text-white"
 					onclick={onStopPreloader}
 				>
 					停止
@@ -553,9 +529,9 @@
 			<div class="mb-2 flex flex-wrap gap-1.5">
 				{#each [4, 6, 8, 12] as count (count)}
 					<button
-						class="press h-7 w-8 rounded-[7px] text-[11.5px] font-medium {workerCount === count
+						class="press h-7 flex-1 rounded-full text-[11.5px] font-medium {workerCount === count
 							? 'bg-accent text-accent-label'
-							: 'bg-white/10 text-white/75 hover:bg-white/16 hover:text-white'}"
+							: 'bg-white/10 text-white/70 hover:bg-white/16 hover:text-white'}"
 						onclick={() => onSetWorkerCount?.(count)}
 					>
 						{count}
@@ -565,7 +541,7 @@
 
 			{#if logs.length > 0}
 				<div
-					class="selectable max-h-28 overflow-y-auto overscroll-contain rounded-[7px] bg-black/40 p-1.5 font-mono text-[10.5px] leading-relaxed"
+					class="selectable max-h-28 overflow-y-auto overscroll-contain rounded-[10px] bg-black/45 p-2 font-mono text-[10.5px] leading-relaxed"
 				>
 					{#each logs.slice(-20) as log (log.timestamp + log.message)}
 						<div
@@ -585,68 +561,8 @@
 					{/each}
 				</div>
 			{:else}
-				<p class="rounded-[7px] bg-black/30 p-2 text-[11px] text-white/50">暂无日志</p>
+				<p class="rounded-[10px] bg-black/30 p-2 text-[11px] text-white/50">暂无日志</p>
 			{/if}
 		</div>
 	{/if}
 </div>
-
-{#snippet scrubber(compact: boolean)}
-	<div
-		bind:this={barEl}
-		class="group pointer-events-auto relative flex-1 {compact ? 'h-6' : 'h-7'}"
-		role="presentation"
-		onpointermove={handleBarMove}
-		onpointerleave={clearHover}
-	>
-		<div
-			class="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 rounded-full bg-white/22 {compact
-				? 'h-1'
-				: 'h-[3px]'}"
-		></div>
-		<div
-			class="pointer-events-none absolute top-1/2 left-0 max-w-full -translate-y-1/2 rounded-full bg-white/38 {compact
-				? 'h-1'
-				: 'h-[3px]'}"
-			style="width: {bufferedPct}%"
-		></div>
-		<div
-			class="pointer-events-none absolute top-1/2 left-0 max-w-full -translate-y-1/2 rounded-full bg-accent {compact
-				? 'h-1'
-				: 'h-[3px]'}"
-			style="width: {playedPct}%"
-		></div>
-		<div
-			class="pointer-events-none absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_1px_6px_rgba(0,0,0,0.6)] transition-[opacity,scale] duration-(--dur-2) {dragging
-				? 'scale-110 opacity-100'
-				: 'scale-100 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100'}"
-			style="left: {playedPct}%"
-		></div>
-		<input
-			type="range"
-			aria-label="播放进度"
-			min="0"
-			max={duration > 0 ? duration : 100}
-			step="0.1"
-			value={shownTime}
-			disabled={duration <= 0}
-			oninput={(event) => handleScrub(parseFloat(event.currentTarget.value))}
-			onpointerdown={handleScrubStart}
-			onpointerup={handleScrubEnd}
-			onpointercancel={handleScrubEnd}
-			onkeyup={handleScrubEnd}
-			onblur={handleScrubEnd}
-			class="absolute inset-0 h-full w-full cursor-pointer appearance-none bg-transparent opacity-0 disabled:cursor-default"
-		/>
-		{#if hoverTime !== null && !dragging}
-			<div
-				class="tnum pointer-events-none absolute bottom-full mb-1.5 -translate-x-1/2 rounded-[6px] border border-white/12 bg-[var(--player-chrome)] px-1.5 py-0.5 text-[10.5px] font-medium text-white shadow-float backdrop-blur-md"
-				style="left: clamp(2rem, {duration > 0
-					? (hoverTime / duration) * 100
-					: 0}%, calc(100% - 2rem))"
-			>
-				{formatDuration(hoverTime)}
-			</div>
-		{/if}
-	</div>
-{/snippet}

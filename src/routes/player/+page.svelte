@@ -12,7 +12,8 @@
 	import { parsePlayUrl, getVideoDetail } from '#lib/api/search';
 	import VideoPlayer from '#lib/components/VideoPlayer.svelte';
 	import VideoSourceOverlay from '#lib/components/VideoSourceOverlay.svelte';
-	import { WarningCircle, CircleNotch } from 'phosphor-svelte';
+	import Spinner from '#lib/ui/Spinner.svelte';
+	import { WarningCircle } from 'phosphor-svelte';
 	import { toast } from 'svelte-sonner';
 	import type { DoubanSubject } from '#lib/api/douban';
 
@@ -370,24 +371,22 @@
 	{#if loading}
 		<div class="absolute inset-0 flex items-center justify-center bg-black">
 			<div
-				class="grid size-14 place-items-center rounded-full border border-white/12 bg-white/8 text-white"
-				role="status"
-				aria-label="正在载入视频"
+				class="player-chrome grid size-11 place-items-center rounded-full bg-[var(--player-chrome)] text-white"
 			>
-				<CircleNotch size={24} class="animate-spin" aria-hidden="true" />
+				<Spinner class="size-5" label="正在载入视频" />
 			</div>
 		</div>
 	{:else if error}
 		<div
-			class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black px-6 text-white"
+			class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black px-6 text-center text-white"
 		>
-			<div class="grid size-14 place-items-center rounded-full bg-white/10">
-				<WarningCircle class="size-6" aria-hidden="true" />
+			<div class="grid size-12 place-items-center rounded-full bg-white/10">
+				<WarningCircle size={22} aria-hidden="true" />
 			</div>
-			<p class="text-headline">{error}</p>
+			<p class="text-[15px] font-semibold">{error}</p>
 			<button
 				type="button"
-				class="press mt-2 h-9 rounded-full border border-white/14 bg-white/12 px-5 text-[13px] font-medium text-white hover:bg-white/18"
+				class="player-chrome press mt-2 h-9 rounded-full bg-[var(--player-chrome)] px-5 text-[13px] font-medium text-white/85 hover:bg-white/14 hover:text-white"
 				onclick={goBack}
 			>
 				返回
@@ -417,12 +416,12 @@
 		<div class="h-full w-full"></div>
 	{:else}
 		<div
-			class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black text-white"
+			class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black px-6 text-center text-white"
 		>
-			<p class="text-headline">暂无视频源</p>
+			<p class="text-[15px] font-semibold">暂无视频源</p>
 			<button
 				type="button"
-				class="press h-9 rounded-full border border-white/14 bg-white/12 px-5 text-[13px] font-medium text-white hover:bg-white/18"
+				class="player-chrome press mt-2 h-9 rounded-full bg-[var(--player-chrome)] px-5 text-[13px] font-medium text-white/85 hover:bg-white/14 hover:text-white"
 				onclick={goBack}
 			>
 				返回

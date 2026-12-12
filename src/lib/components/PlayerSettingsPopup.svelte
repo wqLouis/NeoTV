@@ -83,7 +83,7 @@
 	class="m-0 ml-auto h-[var(--app-h)] max-h-none w-[min(22rem,100%)] max-w-none overflow-hidden p-0"
 >
 	<div
-		class="flex h-full flex-col border-l border-sep/70 bg-[var(--menu-bg)] text-label backdrop-blur-3xl"
+		class="dark flex h-full flex-col border-l border-sep/70 bg-[var(--menu-bg)] text-label backdrop-blur-3xl"
 	>
 		<header class="flex items-center justify-between px-4 pt-4 pb-2">
 			<h2 id="player-settings-title" class="text-[13px] font-semibold text-label">
@@ -134,12 +134,12 @@
 									onclick={() => onSourceChange?.(source)}
 									class="flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[12.5px] transition-colors
 										{index === currentSourceIndex
-										? 'bg-accent/16 font-medium text-label'
+										? 'bg-accent font-medium text-accent-label'
 										: 'text-label-2 hover:bg-fill hover:text-label'}"
 								>
 									<span class="min-w-0 flex-1 truncate">{source.source_name}</span>
 									{#if index === currentSourceIndex}
-										<Check size={12} weight="bold" class="text-accent-text" aria-hidden="true" />
+										<Check size={12} weight="bold" class="text-accent-label" aria-hidden="true" />
 									{/if}
 								</button>
 							</li>
