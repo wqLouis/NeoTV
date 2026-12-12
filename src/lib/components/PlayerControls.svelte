@@ -194,9 +194,7 @@
 				</button>
 			</div>
 
-			<div
-				class="relative z-10 px-[clamp(1rem,4.5vw,3.5rem)] pb-[max(1.25rem,env(safe-area-inset-bottom))]"
-			>
+			<div class="relative z-10 px-[clamp(1rem,4.5vw,3.5rem)] pb-[max(1.25rem,var(--safe-bottom))]">
 				{#if title}
 					<div class="animate-rise max-w-[min(48rem,86vw)]">
 						<h1

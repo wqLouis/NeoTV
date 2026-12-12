@@ -6,6 +6,7 @@
 	import { onMount, onDestroy } from 'svelte';
 	import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 	import { invoke, isTauri } from '@tauri-apps/api/core';
+	import { setImmersive } from '#lib/utils/system-insets';
 	import { settingsStore } from '#lib/stores/settings.svelte';
 	import { historyStore } from '#lib/stores/history.svelte';
 	import { parsePlayUrl, getVideoDetail } from '#lib/api/search';
@@ -211,6 +212,9 @@
 	}
 
 	onMount(async () => {
+		/* Video is the one screen that earns immersive mode (Android: hide the
+		   system bars only while the content is full-screen). */
+		setImmersive(true);
 		autoplayEnabled = settingsStore.autoplayEnabled;
 		isDesktop = !isMobileDevice();
 
@@ -242,6 +246,7 @@
 			unlistenBackButton();
 		}
 		window.removeEventListener('popstate', handleBackNavigation);
+		setImmersive(false);
 		playerSrc = '';
 		invoke('preloader_stop').catch(() => {});
 	});

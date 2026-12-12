@@ -581,7 +581,7 @@
 		</header>
 
 		<div
-			class="custom-scroll min-h-0 flex-1 overflow-y-auto px-5 pt-1 pb-[max(1.25rem,env(safe-area-inset-bottom))]"
+			class="custom-scroll min-h-0 flex-1 overflow-y-auto px-5 pt-1 pb-[max(1.25rem,var(--safe-bottom))]"
 		>
 			{#if pinsStore.items.length > 0}
 				<fieldset class="mb-5">

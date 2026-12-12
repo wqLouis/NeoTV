@@ -71,6 +71,49 @@ covers the last row the way the tab bar did. Rail and tab bar leave with
 width, and the content's padding transitions on the same curve — so rotating a
 tablet or resizing a window is a morph, not a repaint.
 
+### System insets and the gesture zones
+
+Chrome never sits in a region the operating system owns. On Android those are
+the status bar and display cutout at the top, the navigation bar at the bottom,
+and the **system gesture zones** — the home swipe strip along the bottom edge
+and the back swipe strips down the left and right edges, where the system takes
+a swipe before the page does (`WindowInsets.Type.systemGestures()`). Anything
+swipeable or tappable stays out of them.
+
+An Android WebView does not populate `env(safe-area-inset-*)`, so the host
+activity (`MainActivity.kt`) reads `WindowInsets` and writes `--inset-*` /
+`--gesture-*` to the document root; both values are in CSS px, divided by the
+display density. iOS and every other platform keep using `env()`.
+
+| Token             | Meaning                                               |
+| ----------------- | ----------------------------------------------------- |
+| `--safe-*`        | status bar, navigation bar, display cutout            |
+| `--danger-side`   | back-swipe strips on the vertical edges               |
+| `--danger-bottom` | home-swipe strip on the bottom edge (≥ nav bar)       |
+| `--corner-radius` | radius of the rounded display corners (Android 12+)   |
+| `--corner-safe`   | half of it: how far edge-anchored chrome steps in     |
+| `--chrome-bottom` | where floating bottom chrome sits, clear of the strip |
+| `--chrome-edge`   | where fixed side chrome sits, clear of the strips     |
+
+All of them are divided by `--ui-scale`, because `zoom` on the root scales the
+chrome but not `env()` or an inline px value.
+
+The toolbar starts below `--safe-top`, so the top-right settings button is never
+under the status bar or a cutout. The tab bar floats `--chrome-bottom` above the
+bottom edge and is inset by `--danger-side`, so scrubbing the selection pill
+cannot be read as a home or back swipe. Bars stay visible for the normal UI —
+immersive mode is reserved for the player, which asks the host for it over the
+`NeoTVAndroid` bridge. Navigation items are 48 px targets; the tablet rail and
+its pill grew to 44 px for the same reason.
+
+Rounded display corners are not an inset — nothing reports them through
+`safe-area-inset-*` — but the panel still shaves that area, so a control placed
+near a corner gets cut. The host reads the real radius from
+`WindowInsets.getRoundedCorner()` and the toolbar, both rails and the floating
+tab bar step in by `--corner-safe` (half the radius, capped at 2rem). That holds
+even if the status bar inset were 0: at half a radius the corner arc reaches
+only `0.134R` down the side, far above the first control row.
+
 - **Chrome (Liquid Glass):** toolbar controls, popovers, menus, tab bar, rails.
   `backdrop-filter: blur(28–48px) saturate(180–190%)`, an inset specular line,
   a 1px light border, and a soft outer shadow. Controls float as separate

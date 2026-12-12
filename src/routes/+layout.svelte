@@ -27,6 +27,7 @@
 	import { pinsStore } from '#lib/stores/pins.svelte';
 	import { systemAccentStore } from '#lib/stores/accent.svelte';
 	import { applyWindowDecorations } from '#lib/utils/window-chrome';
+	import { initSystemInsets, setSystemBarAppearance } from '#lib/utils/system-insets';
 	import { modalStore } from '#lib/stores/modal.svelte';
 	import { historyStore } from '#lib/stores/history.svelte';
 	import { platform } from '@tauri-apps/plugin-os';
@@ -322,6 +323,10 @@
 	}
 
 	onMount(() => {
+		/* Android publishes the real insets (status bar, cutout, navigation bar
+		   and the system gesture strips) as CSS variables and pushes later
+		   changes; every other platform is served by env() in layout.css. */
+		const teardownInsets = initSystemInsets();
 		const narrowQuery = window.matchMedia('(max-width: 47.99rem)');
 		const touchQuery = window.matchMedia('(pointer: coarse)');
 		const syncChrome = () => {
@@ -349,6 +354,10 @@
 		systemAccentStore.init();
 		modalStore.init();
 		modalStore.checkGstLibav();
+
+		return () => {
+			teardownInsets();
+		};
 	});
 
 	/*
@@ -433,6 +442,12 @@
 		void settingsStore.followSystemAccent;
 		void systemAccentStore.color;
 		systemAccentStore.apply();
+	});
+
+	/* Status/navigation bar icons follow the app theme, which can override the
+	   system setting; the host only knows the OS preference. */
+	$effect(() => {
+		setSystemBarAppearance(themeStore.resolved === 'dark');
 	});
 
 	$effect(() => {
@@ -620,7 +635,8 @@
 		<div class="relative flex min-w-0 flex-1 flex-col">
 			<!-- Toolbar floats over the scroll view with a scroll-edge fade. -->
 			<header
-				class="absolute inset-x-0 top-0 z-30 flex h-14 items-center gap-2.5 px-2"
+				class="absolute inset-x-0 z-30 flex h-14 items-center gap-2.5"
+				style="top: var(--safe-top); padding-left: max(0.5rem, var(--safe-left), var(--corner-safe)); padding-right: max(0.5rem, var(--safe-right), var(--corner-safe));"
 				data-scrolled={scrolled}
 				role="toolbar"
 				tabindex="-1"
@@ -709,10 +725,12 @@
 			>
 				<div
 					bind:this={contentEl}
-					class="app-content min-h-full pt-14 transition-[padding] duration-(--dur-3) ease-(--ease-standard)"
-					style="padding-left: {rail ? '4rem' : '0'}; padding-bottom: {rail || sidebar
-						? '1.5rem'
-						: '6rem'};"
+					class="app-content min-h-full transition-[padding] duration-(--dur-3) ease-(--ease-standard)"
+					style="padding-top: calc(3.5rem + var(--safe-top)); padding-left: {rail
+						? 'calc(4rem + var(--danger-side))'
+						: '0'}; padding-bottom: {rail || sidebar
+						? 'calc(1.5rem + var(--safe-bottom))'
+						: 'calc(6rem + var(--safe-bottom))'};"
 				>
 					{@render children()}
 				</div>
@@ -729,11 +747,17 @@
 		</div>
 
 		<!-- Phones: the capsule tab bar, selectable by dragging the pill. -->
+		<!--
+			It sits above the navigation bar and the home swipe strip, and stays
+			clear of the back swipe strips at the vertical edges, so a scrub never
+			turns into a system gesture.
+		-->
 		<nav
-			class="app-tabbar glass-strong fixed inset-x-0 bottom-0 z-40 mx-auto mb-[max(0.75rem,calc(env(safe-area-inset-bottom)+0.5rem))] flex w-[min(34rem,calc(100%-1.5rem))] touch-none items-stretch rounded-full p-1.5 transition-[translate,opacity] duration-(--dur-3) ease-(--ease-standard) select-none {rail ||
+			class="app-tabbar glass-strong fixed inset-x-0 bottom-0 z-40 mx-auto flex touch-none items-stretch rounded-full p-1.5 transition-[translate,opacity] duration-(--dur-3) ease-(--ease-standard) select-none {rail ||
 			sidebar
 				? 'pointer-events-none translate-y-[150%] opacity-0'
 				: 'translate-y-0 opacity-100'} {scrubbing ? 'cursor-grabbing' : 'cursor-grab'}"
+			style="width: min(34rem, calc(100% - 1.5rem - var(--danger-side) * 2)); margin-bottom: var(--chrome-bottom);"
 			use:tabScrub
 			aria-label="主导航，可拖动选中"
 			aria-hidden={rail || sidebar}
@@ -763,7 +787,7 @@
 					ondragstart={(event) => event.preventDefault()}
 					onclick={onTabLinkClick}
 					aria-current={active ? 'page' : undefined}
-					class="press relative z-10 flex min-h-[46px] min-w-0 flex-1 flex-col items-center justify-center gap-[3px] rounded-full px-2 py-1 leading-none transition-colors duration-(--dur-2)
+					class="press relative z-10 flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-[3px] rounded-full px-2 py-1 leading-none transition-colors duration-(--dur-2)
 						{highlight ? 'text-label' : 'text-label-2 hover:text-label'}"
 				>
 					<tab.icon
@@ -785,9 +809,10 @@
 			owns the rest of the column.
 		-->
 		<div
-			class="fixed top-[max(0.5rem,env(safe-area-inset-top))] left-2 z-40 flex flex-col items-center transition-[translate,opacity] duration-(--dur-3) ease-(--ease-standard) {rail
+			class="fixed z-40 flex flex-col items-center transition-[translate,opacity] duration-(--dur-3) ease-(--ease-standard) {rail
 				? 'translate-x-0 opacity-100'
 				: 'pointer-events-none -translate-x-[130%] opacity-0'}"
+			style="top: max(0.5rem, var(--safe-top)); left: var(--chrome-edge);"
 			aria-hidden={!rail}
 			inert={!rail}
 		>
@@ -796,7 +821,7 @@
 					href={resolve('/search')}
 					aria-label="搜索"
 					aria-current={railSearchActive ? 'page' : undefined}
-					class="press grid size-10 place-items-center rounded-full transition-colors duration-(--dur-2) {railSearchActive
+					class="press grid size-11 place-items-center rounded-full transition-colors duration-(--dur-2) {railSearchActive
 						? 'bg-accent/16 text-accent-text'
 						: 'text-label-2 hover:bg-fill hover:text-label'}"
 				>
@@ -810,7 +835,7 @@
 					href={resolve('/settings')}
 					aria-label="设置"
 					aria-current={page.url.pathname === '/settings' ? 'page' : undefined}
-					class="press grid size-10 place-items-center rounded-full transition-colors duration-(--dur-2) {page
+					class="press grid size-11 place-items-center rounded-full transition-colors duration-(--dur-2) {page
 						.url.pathname === '/settings'
 						? 'bg-accent/16 text-accent-text'
 						: 'text-label-2 hover:bg-fill hover:text-label'}"
@@ -825,9 +850,10 @@
 		</div>
 
 		<nav
-			class="glass fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-2 z-40 flex flex-col items-center gap-0.5 rounded-full p-1.5 transition-[translate,opacity] duration-(--dur-3) ease-(--ease-standard) {rail
+			class="glass fixed z-40 flex flex-col items-center gap-0.5 rounded-full p-1.5 transition-[translate,opacity] duration-(--dur-3) ease-(--ease-standard) {rail
 				? 'translate-x-0 opacity-100'
 				: 'pointer-events-none -translate-x-[130%] opacity-0'}"
+			style="bottom: var(--chrome-bottom); left: var(--chrome-edge);"
 			aria-label="主导航"
 			aria-hidden={!rail}
 			inert={!rail}
@@ -835,11 +861,11 @@
 			<!-- The selection pill slides between destinations like the tab bar's did. -->
 			<span
 				aria-hidden="true"
-				class="pointer-events-none absolute inset-x-1.5 top-1.5 h-10 rounded-full bg-fill-3 shadow-[0_1px_3px_rgba(0,0,0,0.22),inset_0_1px_0_rgba(255,255,255,0.18)] transition-[transform,opacity] duration-(--dur-4) ease-(--ease-spring)"
+				class="pointer-events-none absolute inset-x-1.5 top-1.5 h-11 rounded-full bg-fill-3 shadow-[0_1px_3px_rgba(0,0,0,0.22),inset_0_1px_0_rgba(255,255,255,0.18)] transition-[transform,opacity] duration-(--dur-4) ease-(--ease-spring)"
 				style="transform: translateY(calc({Math.max(
 					0,
 					railIndex
-				)} * (2.5rem + 0.125rem))); opacity: {railIndex < 0 ? 0 : 1};"
+				)} * (2.75rem + 0.125rem))); opacity: {railIndex < 0 ? 0 : 1};"
 			></span>
 			{#each railTabs as tab (tab.path)}
 				{@const active =
@@ -848,7 +874,7 @@
 					href={resolve(tab.path)}
 					aria-label={tab.label}
 					aria-current={active ? 'page' : undefined}
-					class="press relative z-10 grid size-10 place-items-center rounded-full transition-colors duration-(--dur-2) {active
+					class="press relative z-10 grid size-11 place-items-center rounded-full transition-colors duration-(--dur-2) {active
 						? 'text-accent-text'
 						: 'text-label-2 hover:text-label'}"
 				>

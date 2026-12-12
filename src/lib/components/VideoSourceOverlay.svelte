@@ -381,7 +381,7 @@
 			class="flex max-h-[min(44rem,calc(var(--app-h)-3rem))] flex-col overflow-hidden rounded-[18px] border border-sep/80 bg-elev text-label shadow-float max-lg:h-full max-lg:max-h-none max-lg:rounded-none max-lg:border-0"
 		>
 			<header
-				class="flex items-center gap-3 border-b border-sep/60 px-5 py-3 max-lg:pt-[max(0.75rem,env(safe-area-inset-top))]"
+				class="flex items-center gap-3 border-b border-sep/60 px-5 py-3 max-lg:pt-[max(0.75rem,var(--safe-top))]"
 			>
 				<div class="min-w-0 flex-1">
 					<p class="truncate text-caption text-label-2">
@@ -528,7 +528,7 @@
 					     so it never lands over the 线路 heading or travels with the list. -->
 					<div class="relative min-h-0 flex-1 max-md:min-h-0">
 						<div
-							class="custom-scroll scrollbar-hide h-full min-h-0 overflow-y-auto overscroll-contain px-3 pb-[max(1rem,env(safe-area-inset-bottom))] max-md:h-auto max-md:overflow-visible"
+							class="custom-scroll scrollbar-hide h-full min-h-0 overflow-y-auto overscroll-contain px-3 pb-[max(1rem,var(--safe-bottom))] max-md:h-auto max-md:overflow-visible"
 							use:scrollEdge={{ onchange: (state) => (sourceFade = state) }}
 						>
 							{#if loading}

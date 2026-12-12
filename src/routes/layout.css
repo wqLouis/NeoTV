@@ -160,8 +160,55 @@
 	 * by the same factor, so explicit viewport sizes read these tokens.
 	 */
 	--ui-scale: 1;
+	/* `dvh` needs a 2022+ engine; engines that predate it drop the second
+	   declaration and keep the static `vh` fallback instead of collapsing the
+	   whole shell to `auto` (which left the app unscrollable). */
+	--app-h: 100vh;
 	--app-h: calc(100dvh / var(--ui-scale, 1));
+	--app-w: 100vw;
 	--app-w: calc(100vw / var(--ui-scale, 1));
+
+	/*
+	 * System insets. iOS/Safari fills these through env(); the Android host
+	 * overwrites --inset-* / --gesture-* / --corner-radius inline from
+	 * WindowInsets, because an Android WebView does not populate
+	 * env(safe-area-inset-*).
+	 *
+	 * --safe-*   status bar / navigation bar / display cutout.
+	 * --danger-* the area the system owns: the home swipe strip along the
+	 *            bottom edge plus the back swipe strips down the vertical
+	 *            edges. Tap targets stay out of it, swipe gestures get extra
+	 *            clearance (Material: pad swipeable views by systemGestures).
+	 *
+	 * Values are divided by the UI scale because `zoom` on the root scales the
+	 * chrome but not env() or an inline px value.
+	 */
+	--inset-top: env(safe-area-inset-top, 0px);
+	--inset-right: env(safe-area-inset-right, 0px);
+	--inset-bottom: env(safe-area-inset-bottom, 0px);
+	--inset-left: env(safe-area-inset-left, 0px);
+	--gesture-bottom: 0px;
+	--gesture-side: 0px;
+	--corner-radius: 0px;
+
+	--safe-top: calc(var(--inset-top) / var(--ui-scale, 1));
+	--safe-right: calc(var(--inset-right) / var(--ui-scale, 1));
+	--safe-bottom: calc(var(--inset-bottom) / var(--ui-scale, 1));
+	--safe-left: calc(var(--inset-left) / var(--ui-scale, 1));
+	--danger-bottom: calc(max(var(--inset-bottom), var(--gesture-bottom)) / var(--ui-scale, 1));
+	--danger-side: calc(max(var(--inset-right), var(--gesture-side)) / var(--ui-scale, 1));
+
+	/*
+	 * Rounded display corners (iPhone, most modern Android panels). Nothing
+	 * reports them as an inset, but the panel still shaves the corner area,
+	 * so edge-hugging chrome steps in by half the radius and stays out of the
+	 * arc. Zero on square displays and on hosts that cannot report a radius.
+	 */
+	--corner-safe: min(calc(var(--corner-radius) * 0.5 / var(--ui-scale, 1)), 2rem);
+
+	/* Where floating chrome sits: clear of the gesture strip and the corners. */
+	--chrome-bottom: max(0.75rem, calc(var(--danger-bottom) + 0.625rem), var(--corner-safe));
+	--chrome-edge: max(0.5rem, var(--danger-side), var(--corner-safe));
 
 	--page-x: 1rem;
 	--player-chrome: rgba(18, 18, 20, 0.72);
