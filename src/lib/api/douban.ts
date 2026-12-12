@@ -4,6 +4,7 @@ import {
 	DOUBAN_TAGS_BASE,
 	DOUBAN_CHART_GENRE_IDS
 } from './constants';
+import { withDeadline } from './ipc';
 
 export interface DoubanSubject {
 	id: string;
@@ -28,6 +29,10 @@ interface DoubanResponse {
 }
 
 const API_CACHE_MS = 10 * 60 * 1000;
+/* Per-attempt budget and attempts. A silent IPC call is bounded by the first,
+   so a page reaches its error state instead of loading forever. */
+const ATTEMPT_TIMEOUT_MS = 12_000;
+const ATTEMPTS = 2;
 
 /**
  * Browser-only fallback: outside Tauri there is no Rust HTTP client, so route the
@@ -61,14 +66,15 @@ async function fetchDoubanData<T = DoubanResponse>(url: string): Promise<T> {
 		'Accept-Language': 'zh-CN,zh;q=0.9'
 	};
 
-	for (let attempt = 0; attempt < 3; attempt++) {
+	for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
 		try {
 			const { invoke, isTauri } = await import('@tauri-apps/api/core');
-			const result = isTauri()
-				? await invoke<{ status: number; body: string }>('make_http_request', {
-						options: { url, method: 'GET', headers, timeout_secs: 15 }
+			const request = isTauri()
+				? invoke<{ status: number; body: string }>('make_http_request', {
+						options: { url, method: 'GET', headers, timeout_secs: ATTEMPT_TIMEOUT_MS / 1000 }
 					})
-				: await devProxyResult(url);
+				: devProxyResult(url);
+			const result = await withDeadline(request, ATTEMPT_TIMEOUT_MS + 3_000);
 
 			if (result.status >= 200 && result.status < 300) {
 				const jsonData = JSON.parse(result.body);
@@ -90,7 +96,7 @@ async function fetchDoubanData<T = DoubanResponse>(url: string): Promise<T> {
 		} catch (error) {
 			console.warn('[Douban] Request attempt failed:', error);
 		}
-		if (attempt < 2) await new Promise((r) => setTimeout(r, Math.pow(2, attempt) * 1000));
+		if (attempt < ATTEMPTS - 1) await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
 	}
 
 	return { subjects: [] } as T;

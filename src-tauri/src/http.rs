@@ -4,7 +4,7 @@
 //! sessions and connections are reused across requests. URL arithmetic is
 //! delegated to the `url` crate.
 
-use std::sync::LazyLock;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -26,19 +26,50 @@ const DEFAULT_CONTENT_TYPE: &str = "application/octet-stream";
 
 /// Process-wide HTTP client: connection pooling, keep-alive and compression.
 /// No global timeout is set; each request carries its own deadline.
-static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
+///
+/// Built once, and the failure is remembered: a panicking initialiser used to
+/// take the command down before it could answer, which the webview can only
+/// ever observe as an IPC call that never resolves.
+static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+
+/// The shared client, or the reason it could not be built.
+pub fn client() -> Result<&'static reqwest::Client, AppError> {
+    CLIENT
+        .get_or_init(|| client_builder().build().map_err(|err| err.to_string()))
+        .as_ref()
+        .map_err(|err| AppError::Client(err.clone()))
+}
+
+fn client_builder() -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder()
         .pool_max_idle_per_host(16)
         .pool_idle_timeout(Duration::from_secs(90))
         .tcp_keepalive(Duration::from_secs(60))
         .tcp_nodelay(true)
-        .connect_timeout(Duration::from_secs(10))
-        .build()
-        .expect("failed to build the shared HTTP client")
-});
+        .connect_timeout(Duration::from_secs(10));
 
-pub fn client() -> &'static reqwest::Client {
-    &CLIENT
+    #[cfg(target_os = "android")]
+    let builder = with_bundled_roots(builder);
+
+    builder
+}
+
+/// Android verifies certificates with a bundled root store instead of
+/// `rustls-platform-verifier`.
+///
+/// `reqwest`'s `rustls` feature verifies through the platform verifier, which on
+/// Android needs a Java helper and an explicit `init_with_env` that neither Tauri
+/// nor this app performs. Its first use panics ("Expect rustls-platform-verifier
+/// to be initialized") — and a panic inside a command never answers the webview,
+/// so every request would sit in the UI loading forever. Verifying against
+/// Mozilla's roots happens entirely in Rust, with no JNI and no Gradle artifact.
+#[cfg(target_os = "android")]
+fn with_bundled_roots(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .filter_map(|cert| reqwest::Certificate::from_der(cert.as_ref()).ok());
+
+    builder.tls_certs_only(roots)
 }
 
 /// Fetches `url` as text, returning `(body, content_type)`.
@@ -66,7 +97,7 @@ async fn get(
 ) -> Result<Response, AppError> {
     debug!("GET {url}");
 
-    let response = client()
+    let response = client()?
         .get(url)
         .headers(request_headers(url, referer, user_agent))
         .send()

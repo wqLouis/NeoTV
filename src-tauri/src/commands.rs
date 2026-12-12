@@ -6,9 +6,12 @@
 
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use bytes::Bytes;
+use log::warn;
+use std::time::Duration;
 use tauri::State;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use tauri::WebviewWindow;
+use tokio::time::timeout;
 
 use crate::api::{self, HttpRequestOptions, HttpResponse};
 use crate::cache::{self, CacheStats, SpeedTestResult};
@@ -28,6 +31,13 @@ const API_CACHE_TTL_SECS: u64 = 600;
 const ASSET_CACHE_TTL_SECS: u64 = 3600;
 /// Upper bound for a response that is worth caching.
 const MAX_CACHED_BODY_BYTES: usize = 5 * 1024 * 1024;
+/// Hard ceiling on a whole command. The per-request deadline is the real limit;
+/// this only exists so a request that ignores it (a stalled resolver, a timer
+/// that never fires) still answers the webview instead of leaving the call
+/// pending forever — which the UI can only show as an endless spinner.
+const COMMAND_DEADLINE: Duration = Duration::from_secs(150);
+/// Images are small and hot; never let one hold a card open for longer.
+const ASSET_DEADLINE: Duration = Duration::from_secs(30);
 
 /// Renders a backend error as the message commands report to the webview.
 fn ipc_message(err: AppError) -> String {
@@ -80,7 +90,17 @@ pub async fn make_http_request(options: HttpRequestOptions) -> Result<HttpRespon
         }
     }
 
-    let response = api::http_request(options).await.map_err(HttpError::from)?;
+    let response = match timeout(COMMAND_DEADLINE, api::http_request(options)).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(err)) => {
+            warn!("HTTP request failed ({url}): {err}");
+            return Err(HttpError::from(err));
+        }
+        Err(_) => {
+            warn!("HTTP request exceeded {COMMAND_DEADLINE:?} ({url})");
+            return Err(AppError::Timeout.into());
+        }
+    };
 
     let content_type = response
         .headers
@@ -105,8 +125,9 @@ pub async fn fetch_url(url: String, referer: Option<String>) -> Result<String, S
         return Ok(data_url(&cached.content_type, &cached.data));
     }
 
-    let (data, content_type) = http::fetch_bytes(&url, referer.as_deref())
+    let (data, content_type) = timeout(ASSET_DEADLINE, http::fetch_bytes(&url, referer.as_deref()))
         .await
+        .map_err(|_| "request timed out".to_owned())?
         .map_err(ipc_message)?;
 
     cache::set(

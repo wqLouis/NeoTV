@@ -1,4 +1,5 @@
 import { API_SITES, API_CONFIG, type ApiSite } from './constants';
+import { withDeadline } from './ipc';
 
 export interface SearchResult {
 	vod_id: string;
@@ -59,9 +60,12 @@ async function fetchFromApi(
 			const response = await fetch(`/api/proxy?url=${encodeURIComponent(url)}`);
 			return { status: response.status, body: await response.text() };
 		}
-		const result = await invoke<{ status: number; body: string }>('make_http_request', {
-			options: { url, method: 'GET', headers, timeout_secs: timeout / 1000 }
-		});
+		const result = await withDeadline(
+			invoke<{ status: number; body: string }>('make_http_request', {
+				options: { url, method: 'GET', headers, timeout_secs: timeout / 1000 }
+			}),
+			timeout + 3_000
+		);
 		return result;
 	} catch {
 		return { status: 500, body: 'Tauri invoke failed' };

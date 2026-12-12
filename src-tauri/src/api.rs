@@ -63,7 +63,7 @@ pub async fn http_request(options: HttpRequestOptions) -> Result<HttpResponse, A
     let headers = build_headers(headers);
     let sends_json = is_json(&headers);
 
-    let mut request = http::client()
+    let mut request = http::client()?
         .request(method.clone(), &url)
         .timeout(request_timeout(timeout_secs))
         .headers(headers);

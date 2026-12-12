@@ -68,6 +68,10 @@ dirs = "7"
 base64 = "0.23"
 webkit2gtk-nvidia-quirk = "2.3"
 
+# Android verifies TLS with a compiled-in Mozilla root store: see `http::client`.
+[target.'cfg(target_os = "android")'.dependencies]
+webpki-root-certs = "1.0"
+
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1.54", features = ["net", "io-util"] }

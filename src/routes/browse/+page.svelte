@@ -21,6 +21,10 @@
 	type Kind = 'movie' | 'tv';
 	type Sort = 'T' | 'R' | 'S';
 
+	/* Rows per request, and how far below the view a page starts loading. */
+	const PAGE_SIZE = 24;
+	const PRELOAD_DISTANCE = 900;
+
 	const typeOptions = [
 		{ value: 'movie' as Kind, label: '电影' },
 		{ value: 'tv' as Kind, label: '剧集' }
@@ -81,6 +85,12 @@
 
 	let token = 0;
 	let hasMore = $state(true);
+	/* Raw rows already asked for. Cards are filtered (no cover, duplicates), so
+	   the grid length is *not* a valid page offset: Douban would replay rows and
+	   the run would end early on a page of nothing but duplicates. */
+	let offset = 0;
+	/* The sentinel sits inside the preload band around the scroll view. */
+	let atEnd = $state(false);
 	let sentinel = $state<HTMLDivElement | null>(null);
 	let gridEl = $state<HTMLDivElement | null>(null);
 	let columns = $state(3);
@@ -216,6 +226,8 @@
 			loadingMore = true;
 		}
 
+		const start = reset ? 0 : offset;
+
 		try {
 			const next =
 				kind === 'tv'
@@ -223,8 +235,8 @@
 							type: 'tv',
 							tag: genre || '热门',
 							sort: sortToSubjectSort[sort],
-							page_limit: 24,
-							page_start: reset ? 0 : items.length
+							page_limit: PAGE_SIZE,
+							page_start: start
 						})
 					: await searchDouban({
 							sort,
@@ -232,9 +244,10 @@
 							genres: genre || undefined,
 							countries: country || undefined,
 							type: kind,
-							start: reset ? 0 : items.length
+							start
 						});
 			if (current !== token) return;
+			offset = reset ? next.length : offset + next.length;
 			const seen = new Set(reset ? [] : items.map((item) => item.id));
 			const fresh = next.filter((item) => item.cover && !seen.has(item.id));
 			items = reset ? fresh : [...items, ...fresh];
@@ -280,20 +293,34 @@
 		});
 	});
 
-	/* Infinite scroll: the sentinel below the grid pulls the next page. */
+	/*
+	 * Infinite scroll: the sentinel below the grid pulls the next page.
+	 *
+	 * The page scrolls inside the shell's `<main>`, not the document, so the
+	 * observer is rooted there. Rooted at the viewport instead, that container's
+	 * clip ate the whole preload margin and the sentinel only ever fired on its
+	 * last visible pixel. The verdict is kept in state so the effect below can
+	 * pull again when the page grows while the sentinel stays in range — no new
+	 * intersection change would fire, and a short first page would stall for good.
+	 */
 	$effect(() => {
 		const el = sentinel;
 		if (!el) return;
+		const root = el.closest('main');
 		const observer = new IntersectionObserver(
 			(entries) => {
-				if (!entries[0]?.isIntersecting) return;
-				if (loading || loadingMore || failed || !hasMore) return;
-				load(false);
+				atEnd = Boolean(entries[0]?.isIntersecting);
 			},
-			{ rootMargin: '700px 0px' }
+			{ root, rootMargin: `${PRELOAD_DISTANCE}px 0px` }
 		);
+		atEnd = false;
 		observer.observe(el);
 		return () => observer.disconnect();
+	});
+
+	$effect(() => {
+		if (!atEnd || loading || loadingMore || failed || !hasMore) return;
+		void load(false);
 	});
 
 	function apply(

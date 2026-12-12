@@ -3,11 +3,17 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!--
+      Cleartext is part of the product, not an oversight: most of the AppleCMS
+      sources in lib/api/constants.ts are plain http, and their posters and HLS
+      playlists are too. Release builds otherwise default the placeholder to
+      false, so every one of those sources silently loads nothing on a phone.
+    -->
     <application
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:theme="@style/Theme.neotv"
-        android:usesCleartextTraffic="${usesCleartextTraffic}">
+        android:usesCleartextTraffic="true">
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
             android:launchMode="singleTask"

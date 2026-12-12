@@ -38,6 +38,12 @@ pub enum AppError {
 
     #[error("maximum playlist nesting depth exceeded")]
     RecursionLimit,
+
+    #[error("HTTP client unavailable: {0}")]
+    Client(String),
+
+    #[error("request timed out")]
+    Timeout,
 }
 
 /// Serialisable error returned to the webview.
@@ -64,7 +70,8 @@ impl From<AppError> for HttpError {
             AppError::Encode(inner) => Some(inner.to_string()),
             AppError::Decode(inner) => Some(inner.to_string()),
             AppError::NotPlaylist(detail) => Some(detail.clone()),
-            AppError::HttpStatus(_) | AppError::RecursionLimit => None,
+            AppError::Client(detail) => Some(detail.clone()),
+            AppError::HttpStatus(_) | AppError::RecursionLimit | AppError::Timeout => None,
         };
 
         Self {

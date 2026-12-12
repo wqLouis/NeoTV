@@ -2294,6 +2294,7 @@ dependencies = [
  "tokio",
  "url",
  "webkit2gtk-nvidia-quirk",
+ "webpki-root-certs",
 ]
 
 [[package]]
