@@ -11,6 +11,7 @@ export interface Settings {
 	adFilteringEnabled: boolean;
 	autoplayEnabled: boolean;
 	autoplayNextEpisode: boolean;
+	landscapeOnPlay: boolean;
 	commentaryFilterEnabled: boolean;
 	preloaderCacheSizeMB: number;
 	preloaderWorkerCount: number;
@@ -27,6 +28,7 @@ const DEFAULT_SETTINGS: Settings = {
 	adFilteringEnabled: true,
 	autoplayEnabled: true,
 	autoplayNextEpisode: true,
+	landscapeOnPlay: true,
 	commentaryFilterEnabled: true,
 	preloaderCacheSizeMB: 512,
 	preloaderWorkerCount: 6,
@@ -125,6 +127,9 @@ function createSettingsStore() {
 		get autoplayNextEpisode() {
 			return settings.autoplayNextEpisode;
 		},
+		get landscapeOnPlay() {
+			return settings.landscapeOnPlay;
+		},
 		get commentaryFilterEnabled() {
 			return settings.commentaryFilterEnabled;
 		},
@@ -175,6 +180,10 @@ function createSettingsStore() {
 			settings.autoplayNextEpisode = enabled;
 			save();
 		},
+		setLandscapeOnPlay(enabled: boolean) {
+			settings.landscapeOnPlay = enabled;
+			save();
+		},
 		setPreloaderCacheSizeMB(size: number) {
 			settings.preloaderCacheSizeMB = size;
 			save();
@@ -192,6 +201,7 @@ function createSettingsStore() {
 					adFilteringEnabled: settings.adFilteringEnabled,
 					autoplayEnabled: settings.autoplayEnabled,
 					autoplayNextEpisode: settings.autoplayNextEpisode,
+					landscapeOnPlay: settings.landscapeOnPlay,
 					commentaryFilterEnabled: settings.commentaryFilterEnabled,
 					preloaderCacheSizeMB: settings.preloaderCacheSizeMB,
 					preloaderWorkerCount: settings.preloaderWorkerCount,

@@ -21,11 +21,14 @@
 
 	/* Only desktop windows own a title bar; Android/iOS have no decorations. */
 	let canUseSystemDecorations = $state(false);
+	/* Only the Android host can turn the screen; elsewhere the row is hidden. */
+	let canRotate = $state(false);
 	onMount(() => {
 		if (!isTauri()) return;
 		try {
 			const current = platform();
 			canUseSystemDecorations = current === 'linux' || current === 'macos' || current === 'windows';
+			canRotate = current === 'android';
 		} catch {
 			canUseSystemDecorations = false;
 		}
@@ -215,6 +218,17 @@
 				/>
 			{/snippet}
 		</SettingsRow>
+		{#if canRotate}
+			<SettingsRow label="播放时横屏" description="进入视频后转到横屏并锁定，退出时恢复">
+				{#snippet trailing()}
+					<Switch
+						label="播放时横屏"
+						checked={settingsStore.landscapeOnPlay}
+						onchange={(value) => settingsStore.setLandscapeOnPlay(value)}
+					/>
+				{/snippet}
+			</SettingsRow>
+		{/if}
 		<SettingsRow label="广告过滤" description="播放列表中的广告片段会被跳过">
 			{#snippet trailing()}
 				<Switch

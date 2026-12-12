@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
 	import { invoke, isTauri } from '@tauri-apps/api/core';
-	import { ArrowClockwise, ArrowCounterClockwise, WarningCircle } from 'phosphor-svelte';
+	import { CaretDoubleLeft, CaretDoubleRight, WarningCircle } from 'phosphor-svelte';
 	import { settingsStore } from '#lib/stores/settings.svelte';
 	import type Hls from 'hls.js';
 	import type {
@@ -86,8 +86,17 @@
 	let buffered = $state(0);
 	let waiting = $state(false);
 	let seekFeedback = $state<{ delta: number; id: number } | null>(null);
+	/*
+	 * Double tap / double click on a half of the film seeks and answers on that
+	 * half: a panel over the tapped side, a bubble with the icon and the seconds.
+	 * Repeated taps on the same side add up (10 → 20 → 30) instead of restarting
+	 * at 10, which is what the eye expects when it is tapping to catch up.
+	 */
+	const TAP_SEEK_STEP = 10;
+	let tapSeek = $state<{ side: 'back' | 'forward'; seconds: number; id: number } | null>(null);
+	let tapChain = { side: null as 'back' | 'forward' | null, seconds: 0, at: 0 };
+	let tapSeekTimer: ReturnType<typeof setTimeout> | null = null;
 	let positionRestored = false;
-	let clickTimer: ReturnType<typeof setTimeout> | null = null;
 	let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
 	let waitingTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -211,28 +220,65 @@
 		showControlsTemporarily();
 	}
 
-	/*
-	 * A single click is the play/pause gesture; the timer lets a double click
-	 * on either half seek without also toggling playback.
-	 */
-	function handleSurfaceClick(event: MouseEvent) {
-		if ((event.target as HTMLElement).closest('.player-hud')) return;
-		if (clickTimer) return;
-		clickTimer = setTimeout(() => {
-			clickTimer = null;
-			togglePlay();
-		}, 220);
+	/** Double-tap/double-click seek, with a burst on the half that was tapped. */
+	function tapSeekBy(side: 'back' | 'forward') {
+		if (!videoEl) return;
+		const now = Date.now();
+		const chained = tapChain.side === side && now - tapChain.at < 900;
+		const seconds = chained ? tapChain.seconds + TAP_SEEK_STEP : TAP_SEEK_STEP;
+		tapChain = { side, seconds, at: now };
+
+		seekTo(videoEl.currentTime + (side === 'back' ? -seconds : seconds));
+		seekFeedback = null;
+		tapSeek = { side, seconds, id: now };
+		clearTimeout(tapSeekTimer ?? undefined);
+		tapSeekTimer = setTimeout(() => {
+			tapSeek = null;
+			tapChain = { side: null, seconds: 0, at: 0 };
+		}, 800);
 	}
 
-	function handleVideoDoubleClick(event: MouseEvent) {
+	/*
+	 * One tap on the film reveals or hides the chrome; it never starts or stops
+	 * the picture — the transport owns that, and space does it from the keyboard.
+	 * A second tap inside the double-tap window on the same half is a seek, and
+	 * it puts the chrome back the way the first tap found it, so a seek leaves no
+	 * trace on screen. No click timer: the first tap is answered immediately.
+	 */
+	const DOUBLE_TAP_MS = 280;
+	let lastTap = { at: 0, x: 0, y: 0, chromeBefore: true };
+
+	function handleSurfaceClick(event: MouseEvent) {
 		if ((event.target as HTMLElement).closest('.player-hud')) return;
-		if (clickTimer) {
-			clearTimeout(clickTimer);
-			clickTimer = null;
+		const now = performance.now();
+		const doubled =
+			now - lastTap.at < DOUBLE_TAP_MS &&
+			Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 90;
+
+		if (doubled) {
+			/* The reveal from the first tap is undone; the seek is the answer. */
+			showControls = lastTap.chromeBefore;
+			lastTap = { ...lastTap, at: 0 };
+			const rect = containerEl.getBoundingClientRect();
+			tapSeekBy(event.clientX - rect.left < rect.width / 2 ? 'back' : 'forward');
+			return;
 		}
-		const rect = containerEl.getBoundingClientRect();
-		const isLeftSide = event.clientX - rect.left < rect.width / 2;
-		seekBy(isLeftSide ? -10 : 10);
+
+		lastTap = {
+			at: now,
+			x: event.clientX,
+			y: event.clientY,
+			chromeBefore: showControls
+		};
+		toggleChrome();
+	}
+
+	/* Reveal or hide the chrome, and keep the keyboard on the film. */
+	function toggleChrome() {
+		showControls = !showControls;
+		clearTimeout(controlsTimeout);
+		if (showControls) scheduleControlsHide();
+		containerEl?.focus({ preventScroll: true });
 	}
 
 	function toggleMute() {
@@ -274,12 +320,15 @@
 		fullscreen = document.fullscreenElement === containerEl;
 	}
 
+	/*
+	 * Only text entry and open popovers keep the transport keys for themselves.
+	 * A focused chip is not a reason for space to stop working: Enter still
+	 * presses whatever control has focus, space always drives the film.
+	 */
 	function isTypingTarget(target: EventTarget | null): boolean {
 		const el = target as HTMLElement | null;
 		if (!el || typeof el.closest !== 'function') return false;
-		return !!el.closest(
-			'input, textarea, select, button, a, [contenteditable="true"], dialog, [role="menu"]'
-		);
+		return !!el.closest('input, textarea, select, [contenteditable="true"], dialog, [role="menu"]');
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
@@ -668,8 +717,8 @@
 	onDestroy(async () => {
 		isUnmounting = true;
 		clearTimeout(controlsTimeout);
-		clearTimeout(clickTimer ?? undefined);
 		clearTimeout(feedbackTimer ?? undefined);
+		clearTimeout(tapSeekTimer ?? undefined);
 		clearTimeout(waitingTimer ?? undefined);
 		document.removeEventListener('fullscreenchange', syncFullscreen);
 		if (hls) {
@@ -782,6 +831,26 @@
 	}
 </script>
 
+<!-- One seek glyph for every path: double tap, arrow keys, the 10-second chips.
+     Direction is the icon, distance is the number; no sentence. -->
+{#snippet seekBubble(side: 'back' | 'forward', seconds: number, animated: boolean)}
+	<div
+		class="seek-bubble player-chrome bg-black/50"
+		data-animate={animated}
+		role="img"
+		aria-label="{side === 'back' ? '快退' : '快进'} {seconds} 秒"
+	>
+		{#if side === 'back'}
+			<CaretDoubleLeft size={26} weight="bold" aria-hidden="true" />
+		{:else}
+			<CaretDoubleRight size={26} weight="bold" aria-hidden="true" />
+		{/if}
+		<span class="tnum text-[19px] leading-none font-semibold text-white">
+			{seconds}<span class="ml-px text-[10px] font-medium text-white/55">秒</span>
+		</span>
+	</div>
+{/snippet}
+
 <svelte:window onkeydown={handleKeydown} />
 
 <PlayerSettingsPopup
@@ -804,19 +873,16 @@
 	class:cursor-none={!showControls && playing}
 	bind:this={containerEl}
 	onmousemove={showControlsTemporarily}
-	ondblclick={handleVideoDoubleClick}
 	onclick={handleSurfaceClick}
 	onkeydown={(event) => {
-		if (event.target !== event.currentTarget) return;
-		if (event.key === ' ' || event.key === 'Enter') {
-			event.preventDefault();
-			event.stopPropagation();
-			togglePlay();
-		}
+		/* Enter mirrors the tap; space belongs to the transport (window handler). */
+		if (event.target !== event.currentTarget || event.key !== 'Enter') return;
+		event.preventDefault();
+		toggleChrome();
 	}}
 	role="button"
 	tabindex="0"
-	aria-label={playing ? '暂停视频' : '播放视频'}
+	aria-label={showControls ? '隐藏播放控件' : '显示播放控件'}
 >
 	{#if loading || waiting}
 		<div class="pointer-events-none absolute inset-0 z-10 grid place-items-center">
@@ -858,21 +924,13 @@
 	{/if}
 
 	{#if seekFeedback}
-		<div
-			class="pointer-events-none absolute inset-0 z-40 grid place-items-center"
-			aria-live="polite"
-		>
-			<div
-				class="animate-rise player-chrome flex items-center gap-1.5 rounded-full bg-[var(--player-chrome)] px-4 py-2 text-[12.5px] font-semibold text-white"
-			>
-				{#if seekFeedback.delta < 0}
-					<ArrowCounterClockwise size={15} weight="bold" aria-hidden="true" />
-				{:else}
-					<ArrowClockwise size={15} weight="bold" aria-hidden="true" />
-				{/if}
-				{seekFeedback.delta < 0 ? '快退' : '快进'}
-				{Math.abs(seekFeedback.delta)} 秒
-			</div>
+		<!-- Above the chrome: a key press answers over the film, not under the HUD. -->
+		<div class="pointer-events-none absolute inset-0 z-60 grid place-items-center">
+			{@render seekBubble(
+				seekFeedback.delta < 0 ? 'back' : 'forward',
+				Math.abs(seekFeedback.delta),
+				false
+			)}
 		</div>
 	{/if}
 
@@ -896,6 +954,26 @@
 	>
 		<track kind="captions" src="data:text/vtt;charset=utf-8,WEBVTT%0A%0A" label="无字幕" />
 	</video>
+
+	{#if tapSeek}
+		<!--
+			Side burst: the tapped half darkens under a soft veil and one glyph unit
+			answers on that side — direction, then how far the chain has run. Keyed so
+			a second tap restarts on the new total instead of swapping mid-flight.
+		-->
+		{#key tapSeek.id}
+			<div
+				class="seek-burst pointer-events-none absolute inset-0 z-30"
+				data-side={tapSeek.side}
+				aria-live="polite"
+			>
+				<div class="seek-burst-panel"></div>
+				<div class="seek-burst-body" data-side={tapSeek.side}>
+					{@render seekBubble(tapSeek.side, tapSeek.seconds, true)}
+				</div>
+			</div>
+		{/key}
+	{/if}
 
 	<PlayerControls
 		{currentTime}
@@ -937,3 +1015,108 @@
 		onStopPreloader={stopPreloader}
 	/>
 </div>
+
+<style>
+	/*
+	 * Double-tap seek feedback. The tapped half darkens under a soft elliptical
+	 * veil and a bubble answers on that side; the whole burst lives ~800ms and
+	 * folds away on its own, so it never competes with the chrome.
+	 */
+	.seek-burst {
+		animation: seek-burst 860ms var(--ease-out) both;
+	}
+
+	.seek-burst-panel {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		width: 62%;
+	}
+
+	.seek-burst[data-side='back'] .seek-burst-panel {
+		left: 0;
+		background: radial-gradient(
+			120% 100% at 0% 50%,
+			rgba(0, 0, 0, 0.62),
+			rgba(0, 0, 0, 0.22) 55%,
+			transparent 100%
+		);
+	}
+
+	.seek-burst[data-side='forward'] .seek-burst-panel {
+		right: 0;
+		background: radial-gradient(
+			120% 100% at 100% 50%,
+			rgba(0, 0, 0, 0.62),
+			rgba(0, 0, 0, 0.22) 55%,
+			transparent 100%
+		);
+	}
+
+	.seek-burst-body {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		display: grid;
+		width: 50%;
+		place-items: center;
+		color: #fff;
+	}
+
+	/* Clear of the cutout when the burst lands on the side it lives on. */
+	.seek-burst-body[data-side='back'] {
+		left: 0;
+		padding-left: max(0.5rem, var(--safe-left));
+	}
+
+	.seek-burst-body[data-side='forward'] {
+		right: 0;
+		padding-right: max(0.5rem, var(--safe-right));
+	}
+
+	/* A circle, not a pill: the glyph unit reads as one mark on the film. */
+	.seek-bubble {
+		display: grid;
+		width: 4.75rem;
+		height: 4.75rem;
+		place-content: center;
+		place-items: center;
+		gap: 3px;
+		border-radius: 999px;
+		color: #fff;
+	}
+
+	.seek-bubble[data-animate='true'] {
+		animation: seek-bubble 460ms var(--ease-spring) both;
+	}
+
+	@keyframes seek-burst {
+		0% {
+			opacity: 0;
+		}
+		14% {
+			opacity: 1;
+		}
+		72% {
+			opacity: 1;
+		}
+		100% {
+			opacity: 0;
+		}
+	}
+
+	@keyframes seek-bubble {
+		from {
+			opacity: 0;
+			transform: scale(0.86);
+		}
+		60% {
+			opacity: 1;
+			transform: scale(1.05);
+		}
+		to {
+			opacity: 1;
+			transform: scale(1);
+		}
+	}
+</style>

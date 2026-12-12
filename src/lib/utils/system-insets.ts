@@ -29,6 +29,7 @@ interface AndroidBridge {
 	insets(): string;
 	setImmersive(value: boolean): void;
 	setDark(value: boolean): void;
+	setOrientation(mode: 'landscape' | 'portrait' | 'auto'): void;
 }
 
 function bridge(): AndroidBridge | null {
@@ -107,6 +108,16 @@ export function initSystemInsets(): () => void {
 /** Full-screen the system bars for the player; restore them on the way out. */
 export function setImmersive(value: boolean) {
 	bridge()?.setImmersive(value);
+}
+
+/**
+ * Ask the host for a screen orientation. Only the Android host implements it:
+ * the video surface is the one screen that wants landscape, and locking it keeps
+ * the player from flipping back when the phone is laid down. `auto` hands the
+ * screen back to the system.
+ */
+export function setOrientation(mode: 'landscape' | 'portrait' | 'auto') {
+	bridge()?.setOrientation?.(mode);
 }
 
 /** Match the system bar icons to the app theme (not just the OS setting). */

@@ -1,5 +1,6 @@
 package com.neotv.app
 
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -150,6 +151,23 @@ class MainActivity : TauriActivity() {
 	inner class Bridge {
 		@JavascriptInterface
 		fun insets(): String = insetsJson
+
+		/**
+		 * Orientation lock for the player. `landscape` follows the sensor so the
+		 * video plays in either handedness, `portrait` is the same the other way
+		 * round, and `auto` hands the screen back to the system (and to the user's
+		 * rotation lock). Anything unknown is treated as `auto`.
+		 */
+		@JavascriptInterface
+		fun setOrientation(mode: String) {
+			window.decorView.post {
+				requestedOrientation = when (mode) {
+					"landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+					"portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+					else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+				}
+			}
+		}
 
 		@JavascriptInterface
 		fun setImmersive(value: Boolean) {
