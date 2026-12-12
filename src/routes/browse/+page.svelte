@@ -3,7 +3,7 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { Compass, Play, Heart, Copy, FunnelSimple, X, PushPin } from 'phosphor-svelte';
+	import { ArrowUp, Compass, Play, Heart, Copy, FunnelSimple, X, PushPin } from 'phosphor-svelte';
 	import { searchDouban, searchSubjects, type DoubanSubject } from '#lib/api/douban';
 	import { DOUBAN_CHART_GENRE_IDS } from '#lib/api/constants';
 	import SegmentedControl from '#lib/ui/SegmentedControl.svelte';
@@ -91,6 +91,8 @@
 	let offset = 0;
 	/* The sentinel sits inside the preload band around the scroll view. */
 	let atEnd = $state(false);
+	/* The floating return-to-top control, once the grid is a screen and a half down. */
+	let showScrollTop = $state(false);
 	let sentinel = $state<HTMLDivElement | null>(null);
 	let gridEl = $state<HTMLDivElement | null>(null);
 	let columns = $state(3);
@@ -322,6 +324,28 @@
 		if (!atEnd || loading || loadingMore || failed || !hasMore) return;
 		void load(false);
 	});
+
+	/*
+	 * Return to top: the shell's `<main>` is the scroll container, so the
+	 * document's `scrollY` stays at 0 and the button has to watch the element.
+	 */
+	$effect(() => {
+		const el = (gridEl ?? sentinel)?.closest('main');
+		if (!el) return;
+		const onScroll = () => {
+			showScrollTop = el.scrollTop > el.clientHeight * 1.25;
+		};
+		onScroll();
+		el.addEventListener('scroll', onScroll, { passive: true });
+		return () => el.removeEventListener('scroll', onScroll);
+	});
+
+	function scrollToTop() {
+		const el = (gridEl ?? sentinel)?.closest('main');
+		if (!el) return;
+		const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+		el.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+	}
 
 	function apply(
 		next: Partial<{ kind: Kind; sort: Sort; genre: string; country: string; range: string }>
@@ -572,6 +596,18 @@
 			<p class="py-6 text-center text-footnote text-label-3">已经到底了</p>
 		{/if}
 	{/if}
+
+	<button
+		type="button"
+		onclick={scrollToTop}
+		aria-label="回到顶部"
+		title="回到顶部"
+		data-visible={showScrollTop}
+		inert={!showScrollTop}
+		class="scroll-top press glass grid size-11 place-items-center rounded-full text-label-2 hover:text-label"
+	>
+		<ArrowUp size={17} weight="bold" aria-hidden="true" />
+	</button>
 </div>
 
 <VideoSourceOverlay item={selected} bind:open={overlayOpen} />

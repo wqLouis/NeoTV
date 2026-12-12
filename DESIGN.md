@@ -202,22 +202,39 @@ the search capsule and the circular buttons share one baseline.
   destinations (首页, 浏览, 片库) as two vertical glass capsules, 44px circles,
   selection pill sliding with `translateY` and spring easing. Labels stay in
   `aria-label`; the icons carry the meaning.
+- Toasts (`ui/sonner`) — rendered `unstyled`: sonner keeps the stacking, the
+  enter/exit and the swipe, the app draws the box. One surface with two widths:
+  a 24rem card on a desktop, a snackbar across the gutters on a phone, sitting
+  above the tab bar (`--toast-w`, `--toast-pad`, `--toast-gap-bottom`). Title
+  13.5/500, description 12.5 in label-2, 16px icon, 12–13px radius, menu
+  elevation and the same glass as a menu.
+- Return to top (`browse`) — a 44px glass circle that fades in once the grid is
+  a screen and a quarter past the top, floating above the tab bar on a phone and
+  in the corner from 48rem up, clear of the safe area and the corner arc.
 - `ui/Shelf` — horizontally snapping rail with hover chevrons, no visible
   scrollbar; touch swipe on tablets.
 - Home billboard (`.billboard`, `+page.svelte` + `layout.css`) — the one
   cinematic surface, and the only place the app spends a poster's colour over
-  the whole panel. The art is over-saturated (270%) and under-exposed (74%)
+  a whole panel. The art is over-saturated (270%) and under-exposed (74%)
   _before_ it blurs at 64px: blurring a poster as-is spreads paper, not
   picture, and that is what made the old wash invisible. It sits under a
   101° scrim from `--bg-elev`, which keeps the copy side legible while the
-  open side stays pure light. The whole figure is a prompt: a hand of three
-  real titles from the same row (`billboard-fan`) sits on the open side at
-  `lg` and tucks under the actions below it; picking one promotes it, the
-  outgoing cover keeps painting for 700ms while the incoming one blooms and
-  the copy re-enters through a 6px→0 focus pull. On a fine pointer the poster
-  leans up to 8°/7° and the field trails 14px behind it; a 6% specular sheen
-  follows the pointer. The lean profile drops the wash, the sheen and the
-  lean, leaving a solid panel that keeps the deck.
+  open side stays pure light. The panel is capped at 74rem and centred in the
+  content column: the shelves are rails that fade out, this is the one object
+  on the page, and its composition — poster, copy, hand — is dense enough to
+  earn the width it takes. From 1280 the poster becomes the panel's spine: it
+  runs full height from the left edge and dissolves into its own light with a
+  mask (62% → 84% → 0) instead of cutting the panel in two. Below 1280 it
+  stays a padded 12px card, and the hand of three real titles from the same
+  row (`billboard-fan`) tucks under the actions; from 1280 the hand floats in
+  the open side and the copy column reserves exactly its width
+  (`--fan-w`, computed from `--card` and `--fan-count`) plus the gutter, so the
+  deck can never overlap the text. Picking a card promotes it: the outgoing
+  cover keeps painting for 700ms while the incoming one blooms and the copy
+  re-enters through a 6px→0 focus pull. On a fine pointer the poster leans up
+  to 8°/7° and the field trails 14px behind it; a 6% specular sheen follows
+  the pointer. The lean profile drops the wash, the sheen and the lean,
+  leaving a solid panel that keeps the deck.
 - `ui/Menu` — top-layer popover at 94% material (menus must stay readable over
   poster art), 12px radius, 5px inset, 26px rows, 13px text, amber row
   highlight with dark label, checkmark column, right-aligned shortcuts, section

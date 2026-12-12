@@ -216,6 +216,18 @@
 	--bg-scrim: rgba(233, 233, 236, 0.4);
 	--toast-bg: var(--menu-bg);
 	--toast-blur: blur(28px) saturate(180%);
+
+	/*
+	 * Toasts. A toast is a paragraph with an icon, so it takes a reading width
+	 * on a desktop and the whole screen (minus its gutters) on a phone, where
+	 * a 13rem pill would wrap a two-word message into three lines.
+	 */
+	--toast-w: min(24rem, calc(var(--app-w) - 2rem));
+	--toast-pad: 13px 16px;
+	--toast-radius: 13px;
+	--toast-font: 13.5px;
+	/* Clear of the bottom chrome: the tab bar owns the bottom on a phone. */
+	--toast-gap-bottom: 1rem;
 }
 
 .dark {
@@ -360,6 +372,15 @@
 @media (min-width: 640px) {
 	:root {
 		--page-x: 1.5rem;
+	}
+}
+
+/* Phones: the toast becomes a snackbar across the screen, above the tab bar. */
+@media (max-width: 47.99rem) {
+	:root {
+		--toast-w: calc(var(--app-w) - 1.75rem);
+		--toast-pad: 13px 15px;
+		--toast-gap-bottom: 4.5rem;
 	}
 }
 
@@ -856,6 +877,43 @@
 		display: none;
 	}
 
+	/*
+	 * Return to top. The page scrolls inside the shell's <main>, and a phone
+	 * keeps its tab bar on the bottom edge, so the button waits above the bar
+	 * rather than in the corner the bar already owns.
+	 */
+	.scroll-top {
+		position: fixed;
+		z-index: 30;
+		right: max(0.75rem, var(--safe-right), var(--corner-safe));
+		bottom: calc(var(--chrome-bottom) + 4.75rem);
+		opacity: 0;
+		translate: 0 10px;
+		pointer-events: none;
+		transition:
+			opacity var(--dur-3) var(--ease-out),
+			translate var(--dur-3) var(--ease-standard);
+	}
+
+	.scroll-top[data-visible='true'] {
+		opacity: 1;
+		translate: 0 0;
+		pointer-events: auto;
+	}
+
+	/* No tab bar from 48rem up: the corner is free again. */
+	@media (min-width: 48rem) {
+		.scroll-top {
+			bottom: calc(var(--chrome-bottom) + 1rem);
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.scroll-top {
+			transition: none;
+		}
+	}
+
 	.press {
 		transition:
 			scale var(--dur-1) var(--ease-out),
@@ -1068,22 +1126,62 @@
 
 /* Sonner keeps its motion; the surface, type and action follow our system. */
 @layer components {
-	/* Hug the text instead of sonner's fixed 356px bar. */
+	/*
+	 * Sonner writes `--width: 356px` inline on the toaster, so the only way to
+	 * make it follow the viewport is an important declaration. Toaster and
+	 * toast then share one width and cannot disagree about it.
+	 */
 	[data-sonner-toaster] {
-		--width: fit-content;
+		--width: var(--toast-w) !important;
+	}
+
+	/*
+	 * Sonner's own <=600px mode positions the toaster with left/right insets.
+	 * Our width already tracks the viewport, so let the box stay centred and
+	 * keep both modes identical.
+	 */
+	@media (max-width: 47.99rem) {
+		[data-sonner-toaster] {
+			left: 50% !important;
+			right: auto !important;
+			width: var(--toast-w) !important;
+			transform: translateX(-50%) !important;
+		}
+
+		[data-sonner-toast] {
+			width: var(--toast-w) !important;
+		}
+	}
+
+	/*
+	 * Unstyled toasts: sonner still positions and animates them, we draw them.
+	 * The parts it used to size are the ones a phone needed to be different.
+	 */
+	.app-toast {
+		min-height: 2.875rem;
+		line-height: 1.35;
+	}
+
+	.app-toast [data-content],
+	.app-toast-content {
+		display: flex;
+		flex: 1;
+		min-width: 0;
+		flex-direction: column;
+		gap: 2px;
 	}
 
 	.app-toast-title {
-		font-size: 13px;
+		font-size: var(--toast-font);
 		font-weight: 500;
-		line-height: 1.35;
+		line-height: 1.38;
 		letter-spacing: -0.003em;
 	}
 
 	.app-toast-desc {
-		margin-top: 1px;
-		font-size: 12px;
+		font-size: 12.5px;
 		font-weight: 400;
+		line-height: 1.42;
 		color: var(--label-2);
 	}
 
