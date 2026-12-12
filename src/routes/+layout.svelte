@@ -489,7 +489,7 @@
 		{@render children()}
 	</main>
 {:else}
-	<div class="flex h-[var(--app-h)] gap-2 overflow-hidden bg-bg">
+	<div class="flex h-[var(--app-h)] overflow-hidden bg-bg {sidebar ? 'gap-2' : 'gap-0'}">
 		<!-- Sidebar: window material with the traffic lights. -->
 		<aside
 			class="material-sidebar relative z-40 m-2 mr-0 flex shrink-0 flex-col overflow-hidden rounded-[18px] transition-[width,margin,opacity] duration-(--dur-3) ease-(--ease-standard)"
@@ -634,6 +634,13 @@
 		</aside>
 
 		<div class="relative flex min-w-0 flex-1 flex-col">
+			<!--
+				Scroll-edge veil behind the floating toolbar. It spans the status bar and
+				the cutout as well, so the frost starts at the physical top of the window
+				instead of at the bottom of the status bar.
+			-->
+			<div class="top-fade" data-visible={scrolled} aria-hidden="true"></div>
+
 			<!-- Toolbar floats over the scroll view with a scroll-edge fade. -->
 			<header
 				class="absolute inset-x-0 z-30 flex h-14 items-center gap-2.5"
@@ -657,7 +664,13 @@
 					>
 						<SidebarSimple size={16} aria-hidden="true" />
 					</button>
-					<div class="glass hidden h-7 items-stretch overflow-hidden rounded-full lg:flex">
+					<!-- The rail owns back/forward on touch tablets; this capsule would only
+					     sit underneath it. -->
+					<div
+						class="glass hidden h-7 items-stretch overflow-hidden rounded-full {rail
+							? 'hidden'
+							: 'lg:flex'}"
+					>
 						<button
 							type="button"
 							aria-label="返回"
@@ -728,10 +741,12 @@
 					bind:this={contentEl}
 					class="app-content min-h-full transition-[padding] duration-(--dur-3) ease-(--ease-standard)"
 					style="padding-top: calc(3.5rem + var(--safe-top)); padding-left: {rail
-						? 'calc(4rem + var(--danger-side))'
+						? 'calc(var(--chrome-edge) + var(--rail-w))'
+						: '0'}; padding-right: {rail
+						? 'max(var(--safe-right), var(--danger-side))'
 						: '0'}; padding-bottom: {rail || sidebar
-						? 'calc(1.5rem + var(--safe-bottom))'
-						: 'calc(6rem + var(--safe-bottom))'};"
+						? 'calc(1.5rem + var(--danger-bottom))'
+						: 'calc(6rem + var(--danger-bottom))'};"
 				>
 					{@render children()}
 				</div>
@@ -813,11 +828,14 @@
 			class="fixed z-40 flex flex-col items-center transition-[translate,opacity] duration-(--dur-3) ease-(--ease-standard) {rail
 				? 'translate-x-0 opacity-100'
 				: 'pointer-events-none -translate-x-[130%] opacity-0'}"
-			style="top: max(0.5rem, var(--safe-top)); left: var(--chrome-edge);"
+			style="top: max(0.5rem, var(--safe-top), var(--corner-safe)); left: var(--chrome-edge);"
 			aria-hidden={!rail}
 			inert={!rail}
 		>
-			<div class="glass flex flex-col items-center gap-1 rounded-full p-1">
+			<div
+				class="glass flex flex-col items-center gap-0.5 rounded-full p-1.5"
+				style="width: var(--rail-w)"
+			>
 				<a
 					href={resolve('/search')}
 					aria-label="搜索"
@@ -854,7 +872,7 @@
 			class="glass fixed z-40 flex flex-col items-center gap-0.5 rounded-full p-1.5 transition-[translate,opacity] duration-(--dur-3) ease-(--ease-standard) {rail
 				? 'translate-x-0 opacity-100'
 				: 'pointer-events-none -translate-x-[130%] opacity-0'}"
-			style="bottom: var(--chrome-bottom); left: var(--chrome-edge);"
+			style="bottom: max(0.5rem, var(--safe-bottom), var(--corner-safe)); left: var(--chrome-edge); width: var(--rail-w);"
 			aria-label="主导航"
 			aria-hidden={!rail}
 			inert={!rail}

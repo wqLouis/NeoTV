@@ -206,9 +206,30 @@
 	 */
 	--corner-safe: min(calc(var(--corner-radius) * 0.5 / var(--ui-scale, 1)), 2rem);
 
-	/* Where floating chrome sits: clear of the gesture strip and the corners. */
-	--chrome-bottom: max(0.75rem, calc(var(--danger-bottom) + 0.625rem), var(--corner-safe));
+	/*
+	 * Where floating chrome sits: clear of the navigation bar and the corners.
+	 *
+	 * The bar's own inset is the one that matters — a navigation bar (three
+	 * buttons, or just the gesture handle) is drawn inside it and cannot be
+	 * covered. `systemGestures()` is wider than that on some devices (a 48px
+	 * home-swipe strip around a 24px handle), and it is the *swipe* that it
+	 * reserves, not the pixels: floating chrome only takes horizontal drags, so
+	 * padding the tab bar out of it just floated it 24px too high. The strip is
+	 * still honoured where it matters — the vertical back-swipe edges keep side
+	 * chrome out through --danger-side, and vertically swipeable sheets pad
+	 * themselves. The floor keeps the tab bar from covering the handle on hosts
+	 * that report no navigation bar inset at all.
+	 */
+	--chrome-bottom: max(1.75rem, calc(var(--safe-bottom) + 0.5rem), var(--corner-safe));
 	--chrome-edge: max(0.5rem, var(--danger-side), var(--corner-safe));
+
+	/*
+	 * Glass rail capsule width on touch tablets: a 44px target plus 6px of
+	 * padding on each side. Both capsules size themselves from it and the
+	 * content column reserves it, so the rail-to-content gutter is exactly one
+	 * page gutter at every safe-area inset.
+	 */
+	--rail-w: 3.5rem;
 
 	--page-x: 1rem;
 	--player-chrome: rgba(18, 18, 20, 0.72);
@@ -457,9 +478,25 @@
 	}
 
 	/* Same gutter with or without a scrollbar: tab switches between pages of
-	   different heights must not shift the whole content sideways. */
-	#main-content {
-		scrollbar-gutter: stable;
+	   different heights must not shift the whole content sideways. Pointer
+	   platforms get the permanent rail; touch platforms use overlay
+	   scrollbars, where reserving a gutter only steals spacing from the page. */
+	@media (pointer: fine) {
+		#main-content {
+			scrollbar-gutter: stable;
+		}
+	}
+
+	@media (pointer: coarse) {
+		#main-content {
+			scrollbar-gutter: auto;
+			scrollbar-width: none;
+		}
+
+		#main-content::-webkit-scrollbar {
+			width: 0;
+			height: 0;
+		}
 	}
 
 	html {
@@ -852,31 +889,38 @@
 	 * Toolbar scroll edge: content keeps moving behind the floating controls, so
 	 * there is no wide band and no shear line across cards. Only the top few
 	 * pixels dissolve into the canvas, which is all the boundary needs.
+	 *
+	 * It starts at the physical top of the window, not at the toolbar: the status
+	 * bar and the cutout are part of the same glass, so the veil has to cover
+	 * them and dissolve *below* them. Anchored to the toolbar it began with a
+	 * hard edge right under the status bar — unfrosted content above, frosted
+	 * below — which read as the fade having been pushed down.
 	 */
-	header[role='toolbar']::before {
-		content: '';
+	.top-fade {
 		position: absolute;
 		inset: 0 0 auto;
-		z-index: -1;
+		z-index: 6;
 		pointer-events: none;
-		height: 4.5rem;
-		background: linear-gradient(to bottom, var(--bg-scrim), transparent);
+		height: calc(var(--safe-top) + 4.5rem);
+		background: var(--bg-scrim);
 		-webkit-backdrop-filter: blur(5px) saturate(110%);
 		backdrop-filter: blur(5px) saturate(110%);
-		-webkit-mask-image: linear-gradient(to bottom, black 0%, black 30%, transparent 100%);
-		mask-image: linear-gradient(to bottom, black 0%, black 30%, transparent 100%);
+		/* Opaque across the status bar, then a dissolve under the toolbar. */
+		-webkit-mask-image: linear-gradient(
+			to bottom,
+			black calc(var(--safe-top) + 0.25rem),
+			transparent
+		);
+		mask-image: linear-gradient(to bottom, black calc(var(--safe-top) + 0.25rem), transparent);
 		opacity: 0;
-		transition:
-			opacity var(--dur-3) var(--ease-out),
-			-webkit-backdrop-filter var(--dur-3) var(--ease-out),
-			backdrop-filter var(--dur-3) var(--ease-out);
+		transition: opacity var(--dur-3) var(--ease-out);
 	}
 
-	header[role='toolbar'][data-scrolled='true']::before {
+	.top-fade[data-visible='true'] {
 		opacity: 1;
 	}
 
-	[data-perf='low'] header[role='toolbar']::before {
+	[data-perf='low'] .top-fade {
 		-webkit-backdrop-filter: none;
 		backdrop-filter: none;
 	}
