@@ -57,7 +57,17 @@
 	}
 </script>
 
-<form onsubmit={submit} class="group relative flex items-center {className}" role="search">
+<!--
+	A search field inside the toolbar sits in a drag region: opt the whole
+	form out so pressing its padding focuses the input instead of moving the
+	window.
+-->
+<form
+	onsubmit={submit}
+	class="group relative flex items-center {className}"
+	role="search"
+	data-tauri-drag-region="false"
+>
 	<MagnifyingGlass
 		size={metrics[size].icon}
 		class="pointer-events-none absolute {size === 'sm'

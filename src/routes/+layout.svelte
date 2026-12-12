@@ -32,7 +32,6 @@
 	import { historyStore } from '#lib/stores/history.svelte';
 	import { platform } from '@tauri-apps/plugin-os';
 	import { isTauri } from '@tauri-apps/api/core';
-	import { getCurrentWindow } from '@tauri-apps/api/window';
 	import './layout.css';
 
 	let { children } = $props();
@@ -40,6 +39,15 @@
 	/* Custom window controls only make sense while the window is frameless. */
 	let chromeLights = $state(false);
 	const showTrafficLights = $derived(chromeLights && !settingsStore.useSystemDecorations);
+	/*
+	 * The window is frameless, so the chrome has to supply the title bar.
+	 * Tauri's injected `data-tauri-drag-region` handler does the work: drag on
+	 * press, toggle maximize on double click, and it already steps around
+	 * buttons, links and fields. The handler only exists on desktop, so the
+	 * attribute stays off on phones and with a real title bar.
+	 */
+	let desktopWindow = $state(false);
+	const dragRegion = $derived(desktopWindow && !settingsStore.useSystemDecorations);
 	let searchValue = $state('');
 	/*
 	 * Forward needs a position, not a length: keep an index in history.state so
@@ -313,15 +321,6 @@
 		}
 	}
 
-	function startDrag(event: PointerEvent) {
-		const target = event.target as HTMLElement;
-		if (target.closest('a, button, input, [role="toolbar"], [role="search"]')) return;
-		if (!isTauri()) return;
-		getCurrentWindow()
-			.startDragging()
-			.catch(() => {});
-	}
-
 	onMount(() => {
 		/* Android publishes the real insets (status bar, cutout, navigation bar
 		   and the system gesture strips) as CSS variables and pushes later
@@ -340,8 +339,10 @@
 			try {
 				const os = platform();
 				chromeLights = os === 'windows' || os === 'linux';
+				desktopWindow = os !== 'android' && os !== 'ios';
 			} catch {
 				chromeLights = false;
+				desktopWindow = false;
 			}
 			void applyWindowDecorations(settingsStore.useSystemDecorations);
 		} else {
@@ -499,14 +500,14 @@
 			aria-label="主导航"
 			aria-hidden={!sidebar || !sidebarOpen}
 			inert={!sidebar || !sidebarOpen}
-			onpointerdown={startDrag}
+			data-tauri-drag-region={dragRegion ? 'deep' : undefined}
 		>
 			<div
 				class="flex shrink-0 items-center px-4"
 				style="height: {showTrafficLights ? '44px' : '10px'}"
 			>
 				{#if showTrafficLights}
-					<div class="no-drag">
+					<div>
 						<TrafficLights />
 					</div>
 				{/if}
@@ -641,9 +642,9 @@
 				role="toolbar"
 				tabindex="-1"
 				aria-label="工具栏"
-				onpointerdown={startDrag}
+				data-tauri-drag-region={dragRegion ? 'deep' : undefined}
 			>
-				<div class="no-drag flex items-center gap-2">
+				<div class="flex items-center gap-2">
 					<button
 						type="button"
 						aria-label={sidebarOpen ? '隐藏边栏' : '显示边栏'}
@@ -689,7 +690,7 @@
 					</span>
 				</span>
 
-				<div class="no-drag ml-auto flex items-center gap-1.5">
+				<div class="ml-auto flex items-center gap-1.5">
 					<SearchField
 						class="w-[190px] {rail ? 'hidden' : 'hidden md:flex'}"
 						bind:this={searchField}

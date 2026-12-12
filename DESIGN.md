@@ -137,6 +137,17 @@ blur, hairline, panel elevation). Nothing scrolls beneath it, so the material
 samples the window canvas rather than posters — no compositing artifacts, and
 it still reads as Tahoe chrome.
 
+### Window chrome
+
+The desktop window is frameless, so the app supplies its own title bar: the
+sidebar and the toolbar carry `data-tauri-drag-region="deep"`, and Tauri's
+injected handler moves the window on press and toggles maximize on double
+click. Dropdowns, links, buttons and fields step out of the region on their
+own; `ui/SearchField` opts its whole form out explicitly so pressing the
+capsule's padding focuses the input rather than the window. Nothing is a drag
+region on a phone, where there is no window to move, or when 设置 → 外观 →
+系统标题栏 restores the native one.
+
 ## Geometry
 
 Concentric radii: window/hero 20–22, sidebar 18, panels 16, tiles and menus 12,
@@ -188,11 +199,25 @@ the search capsule and the circular buttons share one baseline.
   meta line (11, label-3) joining `year · genre` or the kind with `导演 …` /
   `主演 …`. Right-click menu (`ui/Menu`).
 - Side rail (`+layout.svelte`, compact touch) — actions (搜索, 设置) and
-  destinations (首页, 浏览, 片库) as two vertical glass capsules, 40px circles,
+  destinations (首页, 浏览, 片库) as two vertical glass capsules, 44px circles,
   selection pill sliding with `translateY` and spring easing. Labels stay in
   `aria-label`; the icons carry the meaning.
 - `ui/Shelf` — horizontally snapping rail with hover chevrons, no visible
   scrollbar; touch swipe on tablets.
+- Home billboard (`.billboard`, `+page.svelte` + `layout.css`) — the one
+  cinematic surface, and the only place the app spends a poster's colour over
+  the whole panel. The art is over-saturated (270%) and under-exposed (74%)
+  _before_ it blurs at 64px: blurring a poster as-is spreads paper, not
+  picture, and that is what made the old wash invisible. It sits under a
+  101° scrim from `--bg-elev`, which keeps the copy side legible while the
+  open side stays pure light. The whole figure is a prompt: a hand of three
+  real titles from the same row (`billboard-fan`) sits on the open side at
+  `lg` and tucks under the actions below it; picking one promotes it, the
+  outgoing cover keeps painting for 700ms while the incoming one blooms and
+  the copy re-enters through a 6px→0 focus pull. On a fine pointer the poster
+  leans up to 8°/7° and the field trails 14px behind it; a 6% specular sheen
+  follows the pointer. The lean profile drops the wash, the sheen and the
+  lean, leaving a solid panel that keeps the deck.
 - `ui/Menu` — top-layer popover at 94% material (menus must stay readable over
   poster art), 12px radius, 5px inset, 26px rows, 13px text, amber row
   highlight with dark label, checkmark column, right-aligned shortcuts, section
@@ -262,6 +287,13 @@ Three durations, one curve family: `--dur-1` 90ms (press, menu), `--dur-2`
 - Menus enter from the corner nearest their anchor: 4px rise plus 0.97 → 1
   scale in 90ms, exit over 140ms with `display`/`overlay` as discrete
   properties, so the popover stays painted until it has faded.
+- The billboard cuts, it never cross-fades its own frame: two wash layers are
+  the maximum, the outgoing art fades out over 700ms while the incoming blooms
+  in over 640ms, and the copy arrives behind a blur that pulls into focus in
+  420ms — the field changes like light, not like a slide. A 36s drift keeps the
+  field alive at rest (opacity/transform only, reduced motion cancels it), and
+  a `view()` timeline dims the field to 45% as the panel leaves the scrollport
+  (progressive: no fallback where the timeline is absent).
 - Route changes use the View Transitions API on the content area only
   (`view-transition-name: app-content`, root snapshots disabled): old fades
   down 130ms, new rises 5px in 200ms. Where VT is missing, the same fade runs
