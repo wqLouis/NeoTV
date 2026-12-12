@@ -48,16 +48,32 @@ equivalents.
 Poster artwork is the only saturated colour on the screen; chrome never competes
 with it.
 
-**Platform accent.** 设置 → 外观 only offers 跟随系统强调色 when the platform
-really exposes one, and the row hides itself otherwise (`systemAccentStore.available`).
-The command reads the OS colour and maps it onto `--accent`, `--accent-strong`,
-`--accent-soft`, `--accent-label`, `--accent-text` (as text it must clear 4.5:1
-on both the canvas and its own tint) and `--selection`; the _player_ accent stays
-amber unless the switch is on. Sources: macOS `AppleHighlightColor`, Linux
-`gsettings … accent-color`, Windows `AccentColorMenu` (stored ABGR), Android 12+
-`android.R.color.system_accent1_500` read over JNI (`Resources.getSystem()`, no
-activity context, every failure → none). iOS exposes nothing, so the row is
-absent there.
+**Platform palette.** 设置 → 外观 offers the platform's own colours whenever the
+platform exposes them, and the row hides itself otherwise
+(`systemPaletteStore.available`).
+
+- **Android 12+ — Material You.** The host (`MainActivity.kt`) reads the dynamic
+  palettes the system generated from the wallpaper (`system_accent1_500` …
+  `system_neutral2_500`) and feeds their hue and chroma back through the tonal
+  palette maths Material uses (`com.google.android.material.color.utilities`,
+  already a dependency) to get the full role set in both modes. The page maps
+  those roles onto its own tokens (`src/lib/utils/material-you.ts`): window and
+  surfaces (`--bg`, `--bg-elev*`, `--sidebar`, `--menu-bg`, `--glass*`), the
+  label ramp, hairlines and fills, `--bad`, and the accent family. The app keeps
+  its own hierarchy — a grey window with white cards in light, each step lifted
+  in dark — and takes only the tones, so a phone looks like NeoTV tinted by the
+  wallpaper rather than a foreign app. Material You is adopted on first launch
+  and can be switched off for good (the choice persists; a reset restores the
+  default).
+- **macOS, Windows, GNOME — accent only.** The OS highlight colour
+  (`AppleHighlightColor`, `AccentColorMenu`, `gsettings … accent-color`) maps
+  onto `--accent`, `--accent-strong`, `--accent-soft`, `--accent-label`,
+  `--accent-text` (as text it must clear 4.5:1 on both the canvas and its own
+  tint) and `--selection`. Android before 12 and iOS expose nothing usable, so
+  those hosts never show the row.
+
+The _player_ accent follows the same switch; surfaces behind video
+(`--player-chrome`) are always the dark chrome.
 
 ## Materials
 

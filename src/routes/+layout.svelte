@@ -25,7 +25,7 @@
 	import { themeStore } from '#lib/stores/theme.svelte';
 	import { settingsStore } from '#lib/stores/settings.svelte';
 	import { pinsStore } from '#lib/stores/pins.svelte';
-	import { systemAccentStore } from '#lib/stores/accent.svelte';
+	import { systemPaletteStore } from '#lib/stores/palette.svelte';
 	import { applyWindowDecorations } from '#lib/utils/window-chrome';
 	import { initSystemInsets, setSystemBarAppearance } from '#lib/utils/system-insets';
 	import { modalStore } from '#lib/stores/modal.svelte';
@@ -352,7 +352,7 @@
 		sidebarOpen = localStorage.getItem('sidebarOpen') !== 'false';
 		void pinsStore.init();
 		themeStore.init();
-		systemAccentStore.init();
+		systemPaletteStore.init();
 		modalStore.init();
 		modalStore.checkGstLibav();
 
@@ -437,12 +437,14 @@
 		);
 	}
 
-	/* Optional platform accent: re-derive when the OS colour or theme changes. */
+	/* Optional platform palette: re-derive when the wallpaper scheme, the OS
+	   highlight colour or the theme changes. */
 	$effect(() => {
 		void themeStore.resolved;
 		void settingsStore.followSystemAccent;
-		void systemAccentStore.color;
-		systemAccentStore.apply();
+		void systemPaletteStore.full;
+		void systemPaletteStore.accent;
+		systemPaletteStore.apply();
 	});
 
 	/* Status/navigation bar icons follow the app theme, which can override the

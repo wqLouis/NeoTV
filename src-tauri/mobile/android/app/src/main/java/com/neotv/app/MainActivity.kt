@@ -12,6 +12,12 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.google.android.material.color.utilities.DynamicColor
+import com.google.android.material.color.utilities.DynamicScheme
+import com.google.android.material.color.utilities.Hct
+import com.google.android.material.color.utilities.MaterialDynamicColors
+import com.google.android.material.color.utilities.TonalPalette
+import com.google.android.material.color.utilities.Variant
 import org.json.JSONObject
 
 /**
@@ -28,12 +34,23 @@ import org.json.JSONObject
  * custom properties (`--inset-*`, `--gesture-*`; derived tokens live in
  * layout.css). Bars stay visible for the normal UI; the player asks for
  * immersive mode over the JS bridge and gets it back on the way out.
+ *
+ * The same bridge publishes the Material You colour scheme the system built
+ * from the wallpaper, so the page can paint its own surfaces in the phone's
+ * palette instead of keeping a hard-coded one.
  */
 class MainActivity : TauriActivity() {
 	private var webView: WebView? = null
 	private var immersive = false
 	private var dark = true
 	private var published: String? = null
+
+	/* Material You scheme, memoised against the seed it was derived from. */
+	@Volatile
+	private var paletteSeed = 0
+
+	@Volatile
+	private var paletteJson: String? = null
 
 	@Volatile
 	private var insetsJson = ZERO_INSETS
@@ -105,6 +122,121 @@ class MainActivity : TauriActivity() {
 		window.decorView.requestApplyInsets()
 	}
 
+	/* -----------------------------------------------------------------------
+	 * Material You
+	 * -------------------------------------------------------------------- */
+
+	/**
+	 * The dynamic colour scheme Android generated from the wallpaper, as
+	 * `{ seed, light: {...}, dark: {...} }` where every value is `#rrggbb`, or
+	 * null when the device has no dynamic palette (pre-12, OEM without it, a
+	 * failed resource read).
+	 *
+	 * Android 12+ publishes its palettes as framework colour resources
+	 * (`system_accent1_500` … `system_neutral2_500`) rather than as settings, so
+	 * each one carries the hue and chroma the platform picked off the wallpaper.
+	 * Feeding those back into the tonal-palette maths Material itself uses — the
+	 * library is already a dependency — reproduces the exact role set Android
+	 * applied to its own surfaces, in both modes, including the tones the
+	 * framework only stores as a tonal ramp (40, 80, 90, 98 …).
+	 *
+	 * Every read is best effort: a missing resource, a pre-12 device or a broken
+	 * palette yields null and the page keeps its own amber palette.
+	 */
+	private fun materialYouJson(seed: Int): String? {
+		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+
+		fun palette(id: Int): TonalPalette? {
+			val argb = systemColor(id) ?: return null
+			val hct = Hct.fromInt(argb)
+			return TonalPalette.fromHueAndChroma(hct.hue, hct.chroma)
+		}
+
+		return try {
+			val source = Hct.fromInt(seed)
+			val primary = palette(android.R.color.system_accent1_500) ?: return null
+			val fallback = TonalPalette.fromHueAndChroma(source.hue, source.chroma)
+			val secondary = palette(android.R.color.system_accent2_500) ?: fallback
+			val tertiary = palette(android.R.color.system_accent3_500) ?: fallback
+			val neutral = palette(android.R.color.system_neutral1_500)
+				?: TonalPalette.fromHueAndChroma(source.hue, 4.0)
+			val neutralVariant = palette(android.R.color.system_neutral2_500)
+				?: TonalPalette.fromHueAndChroma(source.hue, 8.0)
+
+			fun scheme(dark: Boolean) = DynamicScheme(
+				source,
+				Variant.TONAL_SPOT,
+				dark,
+				0.0,
+				primary,
+				secondary,
+				tertiary,
+				neutral,
+				neutralVariant
+			)
+
+			JSONObject()
+				.put("seed", hexOf(seed))
+				.put("light", rolesOf(scheme(false)))
+				.put("dark", rolesOf(scheme(true)))
+				.toString()
+		} catch (error: Throwable) {
+			// A hostile palette must never take the bridge down with it.
+			null
+		}
+	}
+
+	/** One mode's role colours, keyed by their Material names. */
+	private fun rolesOf(scheme: DynamicScheme): JSONObject {
+		val colors = MaterialDynamicColors()
+		val roles = JSONObject()
+
+		fun role(name: String, color: DynamicColor) {
+			roles.put(name, hexOf(color.getArgb(scheme)))
+		}
+
+		role("primary", colors.primary())
+		role("onPrimary", colors.onPrimary())
+		role("primaryContainer", colors.primaryContainer())
+		role("onPrimaryContainer", colors.onPrimaryContainer())
+		role("secondary", colors.secondary())
+		role("secondaryContainer", colors.secondaryContainer())
+		role("onSecondaryContainer", colors.onSecondaryContainer())
+		role("tertiary", colors.tertiary())
+		role("tertiaryContainer", colors.tertiaryContainer())
+		role("error", colors.error())
+		role("onError", colors.onError())
+		role("surface", colors.surface())
+		role("surfaceContainerLowest", colors.surfaceContainerLowest())
+		role("surfaceContainerLow", colors.surfaceContainerLow())
+		role("surfaceContainer", colors.surfaceContainer())
+		role("surfaceContainerHigh", colors.surfaceContainerHigh())
+		role("surfaceContainerHighest", colors.surfaceContainerHighest())
+		role("onSurface", colors.onSurface())
+		role("onSurfaceVariant", colors.onSurfaceVariant())
+		role("surfaceVariant", colors.surfaceVariant())
+		role("outline", colors.outline())
+		role("outlineVariant", colors.outlineVariant())
+		role("inverseSurface", colors.inverseSurface())
+		role("inverseOnSurface", colors.inverseOnSurface())
+		role("scrim", colors.scrim())
+
+		return roles
+	}
+
+	/** A framework colour resource, or null when the platform has no such id. */
+	private fun systemColor(id: Int): Int? =
+		try {
+			resources.getColor(id, null)
+		} catch (error: Throwable) {
+			null
+		}
+
+	private fun hexOf(argb: Int): String {
+		val rgb = argb and 0xFFFFFF
+		return "#" + rgb.toString(16).padStart(6, '0')
+	}
+
 	private fun publishInsets(windowInsets: WindowInsetsCompat? = null) {
 		val insets = windowInsets ?: ViewCompat.getRootWindowInsets(window.decorView) ?: return
 		val density = resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
@@ -151,6 +283,24 @@ class MainActivity : TauriActivity() {
 	inner class Bridge {
 		@JavascriptInterface
 		fun insets(): String = insetsJson
+
+		/**
+		 * Material You roles as JSON, `""` when the device has no dynamic palette.
+		 *
+		 * The page asks again whenever it comes back to the foreground, so the
+		 * result is cached against the seed colour: a wallpaper change shows up
+		 * on the next resume, and every other resume costs one resource read.
+		 */
+		@JavascriptInterface
+		fun palette(): String {
+			if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return ""
+			val seed = systemColor(android.R.color.system_accent1_500) ?: return ""
+			if (seed == paletteSeed) paletteJson?.let { return it }
+			val json = materialYouJson(seed) ?: return ""
+			paletteSeed = seed
+			paletteJson = json
+			return json
+		}
 
 		/**
 		 * Orientation lock for the player. `landscape` follows the sensor so the

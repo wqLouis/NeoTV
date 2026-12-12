@@ -44,6 +44,12 @@ export const WEBKITGTK_LINUX =
 	!/Chrome|Chromium|Edg/.test(navigator.userAgent) &&
 	/Linux/.test(navigator.userAgent);
 
+/* Whether the viewer has made the call on the platform palette themselves.
+   Android turns Material You on by default the first time it is detected; an
+   explicit choice — the switch, an imported config, a reset — is remembered
+   here so the default never overrides it. */
+const PALETTE_CHOICE_KEY = 'paletteChoiceMade';
+
 /** Keep `<html data-perf>` in sync with the stored choice. */
 export function applyEffectsProfile(value: EffectsProfile) {
 	if (typeof document === 'undefined') return;
@@ -89,6 +95,10 @@ function createSettingsStore() {
 		get followSystemAccent() {
 			return settings.followSystemAccent;
 		},
+		/** True once the viewer chose for themselves, which stops the Android default. */
+		get systemAccentChosen() {
+			return !browser || localStorage.getItem(PALETTE_CHOICE_KEY) === '1';
+		},
 		get useSystemDecorations() {
 			return settings.useSystemDecorations;
 		},
@@ -105,9 +115,10 @@ function createSettingsStore() {
 			settings.useSystemDecorations = enabled;
 			save();
 		},
-		setFollowSystemAccent(enabled: boolean) {
+		setFollowSystemAccent(enabled: boolean, origin: 'user' | 'auto' = 'user') {
 			settings.followSystemAccent = enabled;
 			save();
+			if (browser && origin === 'user') localStorage.setItem(PALETTE_CHOICE_KEY, '1');
 		},
 		get selectedApis() {
 			return settings.selectedApis;
@@ -221,6 +232,7 @@ function createSettingsStore() {
 				settings.uiScale = clampUiScale(Number(settings.uiScale));
 				save();
 				applyUiScale(settings.uiScale);
+				if (browser) localStorage.setItem(PALETTE_CHOICE_KEY, '1');
 				return true;
 			} catch {
 				return false;
@@ -230,6 +242,9 @@ function createSettingsStore() {
 			settings = { ...DEFAULT_SETTINGS };
 			save();
 			applyUiScale(settings.uiScale);
+			/* A reset is a deliberate choice too: it must not be undone by the
+			   Android default on the next launch. */
+			if (browser) localStorage.setItem(PALETTE_CHOICE_KEY, '1');
 		}
 	};
 }

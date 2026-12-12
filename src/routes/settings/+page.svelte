@@ -2,7 +2,7 @@
 	import { API_SITES } from '#lib/api/constants';
 	import { settingsStore } from '#lib/stores/settings.svelte';
 	import { themeStore, type Theme } from '#lib/stores/theme.svelte';
-	import { systemAccentStore } from '#lib/stores/accent.svelte';
+	import { systemPaletteStore } from '#lib/stores/palette.svelte';
 	import { modalStore } from '#lib/stores/modal.svelte';
 	import SettingsGroup from '#lib/ui/SettingsGroup.svelte';
 	import SettingsRow from '#lib/ui/SettingsRow.svelte';
@@ -151,17 +151,25 @@
 				/>
 			{/snippet}
 		</SettingsRow>
-		{#if systemAccentStore.available}
-			<SettingsRow label="强调色" description="跟随系统强调色，代替播放器的琥珀色">
+		{#if systemPaletteStore.available}
+			<SettingsRow
+				label={systemPaletteStore.full ? '系统配色' : '强调色'}
+				description={systemPaletteStore.full
+					? '窗口、表面、文字与强调色都取自系统壁纸的 Material You 配色'
+					: '跟随系统强调色，代替播放器的琥珀色'}
+			>
 				{#snippet trailing()}
 					<div class="flex items-center gap-2">
-						<span
-							class="size-3 rounded-full ring-1 ring-black/20"
-							style="background-color: {systemAccentStore.color}"
-							aria-hidden="true"
-						></span>
+						<span class="flex items-center gap-1" aria-hidden="true">
+							{#each systemPaletteStore.swatches as swatch, index (index)}
+								<span
+									class="size-2.5 rounded-full ring-1 ring-black/25"
+									style="background-color: {swatch}"
+								></span>
+							{/each}
+						</span>
 						<Switch
-							label="跟随系统强调色"
+							label={systemPaletteStore.full ? '跟随系统配色' : '跟随系统强调色'}
 							checked={settingsStore.followSystemAccent}
 							onchange={(value) => settingsStore.setFollowSystemAccent(value)}
 						/>

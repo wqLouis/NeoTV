@@ -353,8 +353,14 @@ All registered commands are wired from the UI: transport (`fetch_url`,
 ranking (`get_network_id`, `speed_cache_load`, `test_source_speed`,
 `speed_cache_save`, `speed_cache_clear_all`), and platform appearance
 (`system_accent_color`, best effort: macOS `AppleHighlightColor`, Windows
-`AccentColorMenu`, GNOME `accent-color`; `None` on Android/iOS so the app keeps
-its amber accent).
+`AccentColorMenu`, GNOME `accent-color`, Android 12+ `system_accent1_500` over
+JNI; `None` on iOS so the app keeps its amber accent).
+
+Android additionally publishes the whole Material You scheme over the WebView
+bridge (`NeoTVAndroid.palette()` in `MainActivity.kt`), which the frontend maps
+onto its own tokens in `src/lib/utils/material-you.ts`; `system_accent_color` is
+the accent-only fallback for the other platforms and for a phone without a
+dynamic palette.
 
 Linux GPU: `src-tauri/src/linux_gpu.rs` picks WebKitGTK's render path before the
 webview starts, using `webkit2gtk-nvidia-quirk` for the detection.
