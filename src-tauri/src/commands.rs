@@ -271,14 +271,20 @@ pub async fn get_network_id() -> String {
 
 /// Accent colour the operating system uses for selection, as `#rrggbb`.
 ///
-/// Best effort: `None` when the platform exposes no such setting (mobile) or
-/// the query fails, in which case the app keeps its own amber accent.
+/// Best effort: `None` when the platform exposes no such setting or the query
+/// fails, in which case the app keeps its own amber accent.
 #[tauri::command]
 pub fn system_accent_color() -> Option<String> {
     platform_accent()
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "windows",
+    target_os = "android",
+    test
+))]
 fn to_hex(r: u8, g: u8, b: u8) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
@@ -364,9 +370,103 @@ fn platform_accent() -> Option<String> {
     Some(to_hex(r as u8, g as u8, b as u8))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+/// `#rrggbb` from an Android `ARGB` colour, or `None` when it carries no alpha
+/// (the value is unset).
+#[cfg(any(target_os = "android", test))]
+fn argb_to_hex(argb: u32) -> Option<String> {
+    let (a, r, g, b) = (
+        (argb >> 24) & 0xff,
+        (argb >> 16) & 0xff,
+        (argb >> 8) & 0xff,
+        argb & 0xff,
+    );
+    if a == 0 {
+        return None;
+    }
+    Some(to_hex(r as u8, g as u8, b as u8))
+}
+
+/// Android 12 (API 31) replaced the accent with the Material You palette, which
+/// is a framework resource rather than a setting: `android.R.color.system_accent1_500`.
+///
+/// Read through the JVM instead of `android.R` (a Rust build has no generated
+/// resource ids): `Resources.getSystem()` needs no activity context, so the call
+/// is safe from the IPC worker thread, and every failure — no target, no JVM,
+/// pre-12 device, OEM without the palette, a pending Java exception — falls back
+/// to `None`. The whole read is caught: a panic inside a command would leave the
+/// webview awaiting an answer that never comes.
+#[cfg(target_os = "android")]
 fn platform_accent() -> Option<String> {
-    // Android and iOS expose no accent colour the app can read.
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    use jni::{jni_sig, jni_str, JValue, JValueOwned, JavaVM};
+
+    catch_unwind(AssertUnwindSafe(|| {
+        let context = ndk_context::android_context();
+        // Safety: the runtime installed this handle before any command ran.
+        let vm = unsafe { JavaVM::from_raw(context.vm().cast()) };
+
+        let argb = vm
+            .attach_current_thread(|env| -> Result<Option<u32>, jni::errors::Error> {
+                let resources_class = env.find_class(jni_str!("android/content/res/Resources"))?;
+                let resources = match env.call_static_method(
+                    &resources_class,
+                    jni_str!("getSystem"),
+                    jni_sig!("()Landroid/content/res/Resources;"),
+                    &[],
+                )? {
+                    JValueOwned::Object(resources) => resources,
+                    _ => return Ok(None),
+                };
+
+                let name = env.new_string("system_accent1_500")?;
+                let kind = env.new_string("color")?;
+                let package = env.new_string("android")?;
+                let id = env
+                    .call_method(
+                        &resources,
+                        jni_str!("getIdentifier"),
+                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I"),
+                        &[
+                            JValue::Object(&name),
+                            JValue::Object(&kind),
+                            JValue::Object(&package),
+                        ],
+                    )?
+                    .i()?;
+                if id == 0 {
+                    // Pre-12 framework resource set.
+                    return Ok(None);
+                }
+
+                let argb = env
+                    .call_method(
+                        &resources,
+                        jni_str!("getColor"),
+                        jni_sig!("(I)I"),
+                        &[JValue::Int(id)],
+                    )?
+                    .i()?;
+
+                Ok(Some(argb as u32))
+            })
+            .ok()
+            .flatten()?;
+
+        argb_to_hex(argb)
+    }))
+    .ok()
+    .flatten()
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "windows",
+    target_os = "android"
+)))]
+fn platform_accent() -> Option<String> {
+    // iOS exposes no accent colour an app can read.
     None
 }
 
@@ -436,4 +536,22 @@ pub fn favourites_clear(state: State<'_, storage::Storage>) {
 #[tauri::command]
 pub async fn get_gst_libav_status() -> crate::gst_check::GstLibavInfo {
     crate::gst_check::status().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn argb_colours_lose_their_alpha() {
+        assert_eq!(argb_to_hex(0xff1a73e8).as_deref(), Some("#1a73e8"));
+        assert_eq!(argb_to_hex(0xffffffff).as_deref(), Some("#ffffff"));
+    }
+
+    #[test]
+    fn an_unset_colour_is_ignored() {
+        // `getColor` on a missing resource answers 0, which must not become black.
+        assert_eq!(argb_to_hex(0), None);
+        assert_eq!(argb_to_hex(0x00ff0000), None);
+    }
 }

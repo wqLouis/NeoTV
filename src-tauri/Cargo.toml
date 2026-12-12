@@ -68,9 +68,12 @@ dirs = "7"
 base64 = "0.23"
 webkit2gtk-nvidia-quirk = "2.3"
 
-# Android verifies TLS with a compiled-in Mozilla root store: see `http::client`.
+# Android-only plumbing: TLS roots (see `http::client`) and the JNI hop that
+# reads the platform accent out of the Material You palette.
 [target.'cfg(target_os = "android")'.dependencies]
 webpki-root-certs = "1.0"
+jni = "0.22"
+ndk-context = "0.1"
 
 [dev-dependencies]
 tempfile = "3"

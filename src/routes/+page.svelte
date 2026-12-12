@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, onDestroy } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -33,10 +33,99 @@
 	];
 
 	const kindLabel = $derived(kind === 'movie' ? '电影' : '剧集');
-	const featured = $derived(hot[0] ?? latest[0] ?? null);
 	const enabledCount = $derived(
 		settingsStore.selectedApis.length + settingsStore.customApis.length
 	);
+
+	/* The billboard is the first few titles of the hottest row, and any one of
+	   them can be promoted into the frame. */
+	let featuredId = $state<string | null>(null);
+	const featured = $derived(
+		hot.find((subject) => subject.id === featuredId) ??
+			latest.find((subject) => subject.id === featuredId) ??
+			hot[0] ??
+			latest[0] ??
+			null
+	);
+	const featuredRow = $derived(
+		featured && hot.some((subject) => subject.id === featured.id) ? hot : latest
+	);
+	/* Douban hands us the credits with the listing, so the billboard can name the
+	   film's makers instead of restating two facts the poster already shows. */
+	const credits = $derived(
+		[
+			featured?.director?.length ? `导演 ${featured.director.slice(0, 2).join(' / ')}` : '',
+			featured?.actors?.length ? `主演 ${featured.actors.slice(0, 3).join(' / ')}` : ''
+		]
+			.filter(Boolean)
+			.join(' · ')
+	);
+	const upNext = $derived(featuredRow.filter((subject) => subject.id !== featured?.id).slice(0, 3));
+	const billboardIds = $derived(
+		new Set([featured?.id, ...upNext.map((subject) => subject.id)].filter(Boolean) as string[])
+	);
+
+	/* The outgoing cover keeps painting for a beat, so the light cross-fades
+	   instead of blinking when the billboard cuts to another title. */
+	let washLeaving = $state('');
+	let washCut = $state(0);
+	let washTimer = 0;
+
+	function motionAllowed(): boolean {
+		return (
+			!matchMedia('(prefers-reduced-motion: reduce)').matches &&
+			document.documentElement.dataset.perf !== 'low'
+		);
+	}
+
+	function promote(subject: DoubanSubject) {
+		if (!featured || featured.id === subject.id) return;
+		if (motionAllowed()) {
+			washLeaving = featured.cover;
+			washCut += 1;
+			clearTimeout(washTimer);
+			washTimer = window.setTimeout(() => (washLeaving = ''), 860);
+		}
+		featuredId = subject.id;
+	}
+
+	onDestroy(() => clearTimeout(washTimer));
+
+	/*
+	 * Pointer depth: a pointer over the billboard leans the poster and trails the
+	 * ambient field a few px behind it. Fine pointers only — on touch the same
+	 * gesture would fight scrolling — and rAF-throttled, so it costs one style
+	 * write per frame and nothing else.
+	 */
+	function pointerDepth(node: HTMLElement) {
+		let frame = 0;
+
+		const reset = () => {
+			node.style.setProperty('--px', '0');
+			node.style.setProperty('--py', '0');
+		};
+
+		const onMove = (event: PointerEvent) => {
+			if (event.pointerType !== 'mouse' || !motionAllowed()) return;
+			cancelAnimationFrame(frame);
+			frame = requestAnimationFrame(() => {
+				const rect = node.getBoundingClientRect();
+				node.style.setProperty('--px', ((event.clientX - rect.left) / rect.width - 0.5).toFixed(3));
+				node.style.setProperty('--py', ((event.clientY - rect.top) / rect.height - 0.5).toFixed(3));
+			});
+		};
+
+		node.addEventListener('pointermove', onMove, { passive: true });
+		node.addEventListener('pointerleave', reset);
+
+		return {
+			destroy() {
+				cancelAnimationFrame(frame);
+				node.removeEventListener('pointermove', onMove);
+				node.removeEventListener('pointerleave', reset);
+			}
+		};
+	}
 
 	function openSubject(subject: DoubanSubject) {
 		selected = subject;
@@ -194,6 +283,7 @@
 
 	function changeKind(next: Kind) {
 		kind = next;
+		featuredId = null;
 		load(next);
 	}
 </script>
@@ -222,30 +312,49 @@
 
 	{#if featured}
 		<section aria-labelledby="featured-title" class="animate-rise mb-9">
-			<div class="relative overflow-hidden rounded-[20px] bg-elev shadow-panel">
-				<div class="absolute inset-0" aria-hidden="true">
-					<CachedImage
-						src={featured.cover}
-						alt=""
-						class="hero-wash size-full scale-110 object-cover opacity-[0.13] blur-2xl saturate-125 dark:opacity-30"
-						referer="https://movie.douban.com/"
-						lazy={false}
-						priority
-					/>
-					<div class="absolute inset-0 bg-linear-to-r from-bg via-bg/92 to-bg/70 dark:hidden"></div>
-					<div
-						class="absolute inset-0 hidden bg-linear-to-r from-bg via-bg/80 to-bg/25 dark:block"
-					></div>
-					<div
-						class="absolute inset-0 bg-linear-to-t from-bg/55 via-transparent to-transparent"
-					></div>
+			<figure
+				style="--fan-count: {upNext.length}"
+				class="billboard relative mx-auto flex min-h-[13rem] max-w-[74rem] flex-col justify-center overflow-hidden rounded-[20px] bg-elev shadow-panel sm:min-h-[15rem] lg:rounded-[22px] xl:h-[24rem]"
+				use:pointerDepth
+			>
+				<!-- The poster's own light, spilled behind the composition. -->
+				<div class="billboard-ambient" aria-hidden="true">
+					{#key featured.id}
+						<div class="billboard-wash">
+							<CachedImage
+								src={featured.cover}
+								alt=""
+								class="billboard-wash-art bg-transparent"
+								referer="https://movie.douban.com/"
+								lazy={false}
+								priority
+							/>
+						</div>
+					{/key}
+					{#if washLeaving}
+						{#key washCut}
+							<div class="billboard-wash billboard-wash--leaving">
+								<CachedImage
+									src={washLeaving}
+									alt=""
+									class="billboard-wash-art bg-transparent"
+									referer="https://movie.douban.com/"
+									lazy={false}
+								/>
+							</div>
+						{/key}
+					{/if}
 				</div>
+				<div class="billboard-sheen" aria-hidden="true"></div>
+				<div class="billboard-scrim" aria-hidden="true"></div>
 
-				<div class="relative flex items-center gap-5 p-4 sm:gap-6 sm:p-6 lg:gap-8 lg:p-8">
+				<div
+					class="billboard-body relative flex items-center gap-5 p-4 sm:gap-6 sm:p-6 lg:gap-8 lg:p-8 xl:h-full xl:p-0"
+				>
 					<button
 						type="button"
 						onclick={() => openSubject(featured)}
-						class="hidden w-[8rem] shrink-0 overflow-hidden rounded-[12px] shadow-float transition-[scale] duration-(--dur-3) ease-(--ease-standard) outline-none hover:scale-[1.015] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent sm:block lg:w-[9.5rem]"
+						class="billboard-poster hidden aspect-2/3 w-[8rem] shrink-0 overflow-hidden rounded-[12px] shadow-float outline-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent sm:block sm:w-[9rem] lg:w-[11rem] xl:h-full xl:w-auto xl:rounded-none xl:shadow-none"
 						aria-label={`查看《${featured.title}》的播放源`}
 					>
 						<CachedImage
@@ -258,30 +367,48 @@
 						/>
 					</button>
 
-					<div class="min-w-0 flex-1">
-						<h2
-							id="featured-title"
-							class="text-shadow-hero text-[1.75rem] leading-[1.06] font-bold tracking-[-0.025em] text-balance text-label sm:text-[2.125rem] lg:text-[2.5rem]"
-						>
-							{featured.title}
-						</h2>
-						<div
-							class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-label-2"
-						>
-							{#if featured.rate}
-								<span class="font-semibold text-accent-text">豆瓣 {featured.rate}</span>
-							{/if}
-							<span>{kindLabel}</span>
-							<span class="text-label-3">{enabledCount} 个片源待比对</span>
+					<div class="billboard-copy-col min-w-0 flex-1">
+						<div aria-live="polite">
+							{#key featured.id}
+								<div class="billboard-copy">
+									<h2
+										id="featured-title"
+										class="text-shadow-hero text-[1.75rem] leading-[1.06] font-bold tracking-[-0.025em] text-balance text-label sm:text-[2.125rem] lg:text-[2.5rem] xl:text-[2.75rem] 2xl:text-[3rem]"
+									>
+										{featured.title}
+									</h2>
+									<div
+										class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-label-2 sm:text-[12.5px]"
+									>
+										{#if featured.rate}
+											<span class="font-semibold text-accent-text">豆瓣 {featured.rate}</span>
+										{/if}
+										<span>{kindLabel}</span>
+										<span class="text-label-3">{enabledCount} 个片源待比对</span>
+									</div>
+									{#if credits}
+										<p
+											class="mt-1.5 max-w-[46ch] truncate text-[11.5px] text-label-3 sm:text-[12px]"
+										>
+											{credits}
+										</p>
+									{/if}
+								</div>
+							{/key}
 						</div>
 
 						<div class="mt-4 flex flex-wrap items-center gap-2">
 							<button
 								type="button"
 								onclick={() => openSubject(featured)}
-								class="press inline-flex h-9 items-center gap-1.5 rounded-[9px] bg-accent px-4 text-[13px] font-semibold text-accent-label shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_4px_14px_-6px_rgba(0,0,0,0.55)] transition-[filter] hover:brightness-105"
+								class="press group/play inline-flex h-9 items-center gap-1.5 rounded-[9px] bg-accent px-4 text-[13px] font-semibold text-accent-label shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_4px_14px_-6px_rgba(0,0,0,0.55)] transition-[filter] hover:brightness-105"
 							>
-								<Play size={13} weight="fill" aria-hidden="true" />
+								<Play
+									size={13}
+									weight="fill"
+									class="transition-transform duration-(--dur-2) ease-(--ease-standard) group-hover/play:translate-x-0.5"
+									aria-hidden="true"
+								/>
 								查看片源
 							</button>
 							<button
@@ -299,9 +426,33 @@
 								收藏
 							</button>
 						</div>
+
+						{#if upNext.length > 0}
+							<!-- Three real titles from the same row: the frame is a chooser, not a banner. -->
+							<ul class="billboard-fan" aria-label="换一部推荐">
+								{#each upNext as sibling (sibling.id)}
+									<li class="billboard-fan-item">
+										<button
+											type="button"
+											onclick={() => promote(sibling)}
+											class="billboard-fan-button"
+											aria-label={`推荐《${sibling.title}》`}
+											title={sibling.title}
+										>
+											<CachedImage
+												src={sibling.cover}
+												alt=""
+												class="size-full"
+												referer="https://movie.douban.com/"
+											/>
+										</button>
+									</li>
+								{/each}
+							</ul>
+						{/if}
 					</div>
 				</div>
-			</div>
+			</figure>
 		</section>
 	{/if}
 
@@ -309,18 +460,33 @@
 		<!-- The skeleton has to have the shape the page is about to take: hero,
 		     then shelves of the same card size and caption heights. -->
 		<div class="animate-fade" aria-busy="true" aria-label="正在载入推荐">
-			<div class="mb-9 rounded-[20px] bg-elev/70 p-4 sm:p-6 lg:p-8">
-				<div class="flex items-center gap-5 sm:gap-6 lg:gap-8">
+			<!-- Same boxes as the real billboard: `.billboard` supplies the card and
+			     hand metrics, so the skeleton wears the geometry the data will take. -->
+			<div
+				class="billboard relative mx-auto mb-9 flex max-w-[74rem] flex-col justify-center overflow-hidden rounded-[20px] bg-elev/70 xl:h-[24rem]"
+				style="--fan-count: 3"
+			>
+				<div
+					class="billboard-body relative flex items-center gap-5 p-4 sm:gap-6 sm:p-6 lg:gap-8 lg:p-8 xl:h-full xl:p-0"
+				>
 					<div
-						class="skeleton hidden aspect-2/3 w-[8rem] shrink-0 rounded-[12px] sm:block lg:w-[9.5rem]"
+						class="billboard-spine skeleton hidden aspect-2/3 w-[8rem] shrink-0 rounded-[12px] sm:block sm:w-[9rem] lg:w-[11rem] xl:h-full xl:w-auto xl:rounded-none"
 					></div>
-					<div class="min-w-0 flex-1">
+					<div class="billboard-copy-col min-w-0 flex-1">
 						<div class="skeleton h-8 w-[min(18rem,65%)] rounded-full sm:h-9 lg:h-10"></div>
-						<div class="skeleton mt-3 h-3 w-[min(13rem,45%)] rounded-full"></div>
-						<div class="mt-5 flex gap-2">
+						<div class="skeleton mt-2.5 h-[17px] w-[min(13rem,45%)] rounded-full"></div>
+						<div class="skeleton mt-1.5 h-[15px] w-[min(20rem,72%)] rounded-full"></div>
+						<div class="mt-4 flex gap-2">
 							<div class="skeleton h-9 w-[7.25rem] rounded-[9px]"></div>
 							<div class="skeleton h-9 w-[5.5rem] rounded-[9px]"></div>
 						</div>
+						<ul class="billboard-fan" aria-hidden="true">
+							{#each [0, 1, 2] as card (card)}
+								<li class="billboard-fan-item">
+									<div class="skeleton aspect-2/3 w-[var(--card)] rounded-[9px]"></div>
+								</li>
+							{/each}
+						</ul>
 					</div>
 				</div>
 			</div>
@@ -357,7 +523,7 @@
 		<div class="space-y-8">
 			{#if hot.length > 0}
 				<Shelf title={hotShelfTitle} more={{ label: '全部', onClick: () => goto(browseHref) }}>
-					{#each hot.slice(1) as subject (subject.id)}
+					{#each hot.filter((subject) => !billboardIds.has(subject.id)) as subject (subject.id)}
 						<div class="w-[clamp(7rem,8.2vw,10rem)] shrink-0 snap-start">
 							<PosterCard
 								title={subject.title}

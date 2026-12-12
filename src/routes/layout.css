@@ -826,7 +826,8 @@
 		animation: none;
 	}
 
-	[data-perf='low'] .hero-wash {
+	[data-perf='low'] .billboard-ambient,
+	[data-perf='low'] .billboard-sheen {
 		display: none;
 	}
 
@@ -1070,8 +1071,326 @@
 		display: none;
 	}
 
-	.no-drag {
-		-webkit-app-region: no-drag;
+	/*
+	 * Home billboard.
+	 *
+	 * One cinematic surface per page. The poster's own light spills across the
+	 * card as an over-saturated, heavily blurred field; a diagonal scrim keeps
+	 * the copy legible on the poster's side; the open side carries the "up next"
+	 * deck. Only opacity, transform and filter move, so the whole thing stays on
+	 * the compositor, and the lean profile drops the wash outright.
+	 */
+	.billboard {
+		--px: 0;
+		--py: 0;
+		--wash-o: 0.6;
+		--sheen: rgba(0, 0, 0, 0.05);
+		/* The hand's geometry drives the copy's reserved gutter, so the deck can
+		   never overlap the text and the card never carries dead width. */
+		--card: clamp(3.5rem, 4.6vw, 5rem);
+		--fan-count: 3;
+		--fan-overlap: calc(var(--card) * -0.26);
+		--fan-w: calc(var(--fan-count) * var(--card) + (var(--fan-count) - 1) * var(--fan-overlap));
+		position: relative;
+		isolation: isolate;
+	}
+
+	@media (min-width: 80rem) {
+		.billboard {
+			--card: clamp(4.5rem, 8vw, 6rem);
+		}
+	}
+
+	/*
+	 * From 1280 the hand floats in the open side of the panel, so the copy
+	 * column reserves exactly its width plus the gutter and nothing more.
+	 */
+	@media (min-width: 80rem) {
+		.billboard-copy-col {
+			padding: 2rem calc(clamp(1rem, 2.2vw, 2.25rem) + var(--fan-w) + 1.5rem) 2rem 0;
+		}
+	}
+
+	.dark .billboard {
+		--wash-o: 0.8;
+		--sheen: rgba(255, 255, 255, 0.09);
+	}
+
+	/* The ambient field trails the pointer, which reads as depth behind glass. */
+	.billboard-ambient {
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+		transform: translate3d(calc(var(--px) * -14px), calc(var(--py) * -10px), 0);
+		transition: transform 620ms var(--ease-soft);
+	}
+
+	/* Two layers at most: the incoming cover blooms in as the old one leaves. */
+	.billboard-wash {
+		position: absolute;
+		inset: -14%;
+		animation: wash-in 640ms var(--ease-out) both;
+	}
+
+	.billboard-wash--leaving {
+		animation: wash-out 700ms var(--ease-out) both;
+	}
+
+	/*
+	 * The art is over-saturated and under-exposed before it blurs: a poster is
+	 * mostly paper, and blurring it as-is spreads the paper, not the picture.
+	 * Pushing saturation and pulling exposure first is what makes the field
+	 * read as the film's own light instead of a grey smear.
+	 */
+	.billboard-wash-art {
+		width: 100%;
+		height: 100%;
+		filter: blur(64px) saturate(270%) brightness(0.74) contrast(1.2);
+		opacity: var(--wash-o);
+		transform: scale(1.55);
+	}
+
+	@keyframes wash-in {
+		from {
+			opacity: 0;
+		}
+	}
+
+	@keyframes wash-out {
+		to {
+			opacity: 0;
+		}
+	}
+
+	/* A very slow breath, so the field is alive without ever asking for attention. */
+	@media (prefers-reduced-motion: no-preference) {
+		.billboard-wash-art {
+			animation: wash-drift 36s ease-in-out infinite alternate;
+		}
+
+		@keyframes wash-drift {
+			from {
+				transform: scale(1.5) translate3d(-1.2%, -1%, 0);
+			}
+			to {
+				transform: scale(1.6) translate3d(1.4%, 1%, 0);
+			}
+		}
+	}
+
+	/* Screen glare: a specular highlight that follows the pointer. */
+	.billboard-sheen {
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+		background: radial-gradient(
+			42% 66% at calc(50% + var(--px) * 44%) calc(50% + var(--py) * 48%),
+			var(--sheen),
+			transparent 72%
+		);
+		opacity: 0;
+		transition: opacity 460ms var(--ease-out);
+	}
+
+	@media (hover: hover) and (pointer: fine) {
+		.billboard:hover .billboard-sheen {
+			opacity: 1;
+		}
+	}
+
+	/* 101deg, not 90: the light falls across the card instead of squaring it off. */
+	.billboard-scrim {
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+		background: linear-gradient(
+			101deg,
+			var(--bg-elev) 0%,
+			color-mix(in srgb, var(--bg-elev) 84%, transparent) 18%,
+			color-mix(in srgb, var(--bg-elev) 52%, transparent) 40%,
+			color-mix(in srgb, var(--bg-elev) 22%, transparent) 60%,
+			color-mix(in srgb, var(--bg-elev) 6%, transparent) 76%,
+			transparent 92%
+		);
+	}
+
+	/* The poster is the object on the light table: it leans with the pointer. */
+	.billboard-poster {
+		transform: perspective(1000px) rotateY(calc(var(--px) * 8deg)) rotateX(calc(var(--py) * -7deg));
+		transition:
+			transform 620ms var(--ease-soft),
+			scale 320ms var(--ease-standard);
+	}
+
+	@media (hover: hover) and (pointer: fine) {
+		.billboard-poster:hover {
+			scale: 1.02;
+		}
+	}
+
+	[data-perf='low'] .billboard-poster {
+		transform: none;
+	}
+
+	/*
+	 * Once the poster is a full-height spine, its right edge dissolves into the
+	 * field instead of cutting the panel in two: the art hands the eye to the
+	 * copy through its own light.
+	 */
+	@media (min-width: 80rem) {
+		.billboard-poster,
+		.billboard-spine {
+			-webkit-mask-image: linear-gradient(
+				to right,
+				#000 62%,
+				rgba(0, 0, 0, 0.55) 84%,
+				transparent 100%
+			);
+			mask-image: linear-gradient(to right, #000 62%, rgba(0, 0, 0, 0.55) 84%, transparent 100%);
+		}
+	}
+
+	/* Copy re-enters like a focus pull when the billboard cuts to another title. */
+	.billboard-copy {
+		animation: copy-in 420ms var(--ease-out) both;
+	}
+
+	@keyframes copy-in {
+		from {
+			opacity: 0;
+			translate: 0 7px;
+			filter: blur(6px);
+		}
+	}
+
+	/*
+	 * Up next: three titles dealt like a hand of cards, in the open side of the
+	 * billboard. Clicking one promotes it, which is the whole point of the surface.
+	 *
+	 * One markup, two placements: a row tucked under the copy on narrow screens,
+	 * where the card has no spare width, and a floating hand on the open side
+	 * once there is room for it.
+	 */
+	.billboard-fan {
+		display: flex;
+		align-items: center;
+		justify-content: flex-start;
+		margin: 1.15rem 0 0.35rem;
+		padding: 0;
+		list-style: none;
+	}
+
+	@media (min-width: 80rem) {
+		.billboard-fan {
+			position: absolute;
+			top: 50%;
+			right: clamp(1rem, 2.2vw, 2.25rem);
+			margin: 0;
+			translate: 0 -50%;
+		}
+	}
+
+	.billboard-fan-item {
+		--tilt: 0deg;
+		--lift: 0rem;
+		position: relative;
+		margin-left: var(--fan-overlap);
+		transform: translateY(var(--lift)) rotate(var(--tilt));
+		transform-origin: 50% 80%;
+		transition:
+			transform 380ms var(--ease-spring),
+			opacity 240ms var(--ease-standard);
+	}
+
+	.billboard-fan-item:first-child {
+		margin-left: 0;
+	}
+
+	/* Dealt left to right: each card leans a little further open. */
+	.billboard-fan-item:nth-child(1) {
+		--tilt: -9deg;
+		--lift: 0.05rem;
+		z-index: 1;
+	}
+
+	.billboard-fan-item:nth-child(2) {
+		--tilt: -1.5deg;
+		--lift: -0.3rem;
+		z-index: 2;
+	}
+
+	.billboard-fan-item:nth-child(3) {
+		--tilt: 7deg;
+		--lift: 0.1rem;
+		z-index: 3;
+	}
+
+	/* Hovering one card racks focus onto it and lets the others fall back. */
+	@media (hover: hover) and (pointer: fine) {
+		.billboard-fan:has(.billboard-fan-item:hover) .billboard-fan-item:not(:hover) {
+			opacity: 0.45;
+		}
+	}
+
+	.billboard-fan-item:hover,
+	.billboard-fan-item:has(button:focus-visible) {
+		--tilt: 0deg;
+		--lift: -0.6rem;
+		z-index: 4;
+	}
+
+	.billboard-fan-item:hover .billboard-fan-button,
+	.billboard-fan-item:has(button:focus-visible) .billboard-fan-button {
+		scale: 1.06;
+		box-shadow:
+			0 0 0 1px rgba(255, 255, 255, 0.16),
+			0 16px 30px -12px rgba(0, 0, 0, 0.8);
+	}
+
+	.billboard-fan-button {
+		display: block;
+		width: var(--card);
+		aspect-ratio: 2 / 3;
+		overflow: hidden;
+		border-radius: 9px;
+		cursor: pointer;
+		outline: none;
+		transition:
+			scale 380ms var(--ease-spring),
+			box-shadow 240ms var(--ease-standard);
+		box-shadow:
+			0 0 0 1px rgba(255, 255, 255, 0.09),
+			0 10px 24px -10px rgba(0, 0, 0, 0.72);
+	}
+
+	.billboard-fan-button:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: 3px;
+	}
+
+	/*
+	 * Scrolling the billboard away recedes its light, the way leaving the room
+	 * dims an actual screen. Decorative: no fallback where the timeline is absent.
+	 */
+	@supports (animation-timeline: view()) and (animation-range: exit 0%) {
+		@media (prefers-reduced-motion: no-preference) {
+			.billboard {
+				view-timeline: --billboard block;
+			}
+
+			.billboard-ambient {
+				animation: billboard-settle linear both;
+				animation-timeline: --billboard;
+				animation-range: exit 0% exit 55%;
+			}
+		}
+	}
+
+	@keyframes billboard-settle {
+		to {
+			opacity: 0.45;
+			scale: 1.06;
+		}
 	}
 
 	.text-shadow-hero {
@@ -1189,6 +1508,8 @@
 		display: grid;
 		place-items: center;
 		flex: none;
+		width: 16px;
+		height: 16px;
 	}
 
 	.app-toast-action {

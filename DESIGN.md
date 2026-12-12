@@ -48,6 +48,17 @@ equivalents.
 Poster artwork is the only saturated colour on the screen; chrome never competes
 with it.
 
+**Platform accent.** 设置 → 外观 only offers 跟随系统强调色 when the platform
+really exposes one, and the row hides itself otherwise (`systemAccentStore.available`).
+The command reads the OS colour and maps it onto `--accent`, `--accent-strong`,
+`--accent-soft`, `--accent-label`, `--accent-text` (as text it must clear 4.5:1
+on both the canvas and its own tint) and `--selection`; the _player_ accent stays
+amber unless the switch is on. Sources: macOS `AppleHighlightColor`, Linux
+`gsettings … accent-color`, Windows `AccentColorMenu` (stored ABGR), Android 12+
+`android.R.color.system_accent1_500` read over JNI (`Resources.getSystem()`, no
+activity context, every failure → none). iOS exposes nothing, so the row is
+absent there.
+
 ## Materials
 
 Two layers, per Apple's guidance:
