@@ -42,39 +42,9 @@
 	let availableSources = $state<AvailableSource[]>([]);
 	let currentSourceIndex = $state(0);
 
-	/*
-	 * The failed stage's pickers, handed to the player so it never unmounts:
-	 * the lines this film was opened with and the episodes of the current one.
-	 * Every callback re-resolves in place; only leaving goes back a page.
-	 */
-	const recovery = $derived.by(() => {
-		if (!error) return null;
-		return {
-			title: error,
-			detail: error === '这条线路放不了' ? '视频流没有响应，换一条线路或这一集再试。' : undefined,
-			lines: availableSources.map((source, index) => ({
-				id: source.source_code,
-				label: source.source_name || source.source_code,
-				active: index === currentSourceIndex
-			})),
-			episodes: episodes.map((episode, index) => ({
-				id: String(index),
-				label: episode.episode,
-				active: index === currentEpisodeIndex
-			})),
-			onLine: (id: string) => {
-				const source = availableSources.find((entry) => entry.source_code === id);
-				if (source) void handleSourceChange(source);
-			},
-			onEpisode: (id: string) => {
-				const episode = episodes[Number(id)];
-				if (episode) void handleEpisodeSelect(episode, Number(id));
-			},
-			onRetry: () => void retryResolve(),
-			onLeave: goBack,
-			leaveLabel: '返回'
-		};
-	});
+	/* Sources this episode has already failed on, so the automatic retry walks
+	   forward instead of bouncing between the same two. */
+	let failedSources = new Set<string>();
 
 	function isMobileDevice(): boolean {
 		if (typeof navigator === 'undefined') return true;
@@ -431,11 +401,34 @@
 		}
 	}
 
+	/*
+	 * A dead line moves to the next one without a detour: the viewer asked for
+	 * this film, not for its source list. Only when every source has failed does
+	 * the sheet come back, so the pick is theirs again.
+	 */
 	function handlePlayerError(errorMsg: string) {
 		console.error('[Player] Playback error:', errorMsg);
-		/* The stage owns the recovery pickers now: no toast, no sheet, no jump to
-		   another line behind the viewer's back. */
-		error = '这条线路放不了';
+		const current = availableSources[currentSourceIndex];
+		if (current) failedSources.add(current.source_code);
+		const remaining = availableSources.filter((entry) => !failedSources.has(entry.source_code));
+		if (remaining.length > 0) {
+			const next = remaining[0];
+			toast.error('播放失败，尝试切换源…');
+			void handleSourceChange({ source_code: next.source_code, vod_id: next.vod_id });
+			return;
+		}
+		toast.error('所有源均无法播放');
+		playerSrc = '';
+		showSourceOverlay = true;
+	}
+
+	/* A pick from 播放设置 is the viewer overriding the automatic walk: forget the
+	   lines that failed, so a later error starts its own survey again. */
+	function pickSource(source: { source_code: string; [key: string]: unknown }) {
+		const entry = availableSources.find((item) => item.source_code === source.source_code);
+		if (!entry) return;
+		failedSources = new Set();
+		void handleSourceChange(entry);
 	}
 
 	/** Retry the same episode, or the whole detail load when nothing played yet. */
@@ -487,14 +480,13 @@
 		{currentSourceIndex}
 		showFullscreenButton={isDesktop}
 		resolving={loading}
-		{recovery}
 		onEpisodeChange={handleEpisodeSelect}
 		onTimeUpdate={handleTimeUpdate}
 		onEnded={handleEnded}
 		onError={handlePlayerError}
 		onReturn={goBack}
 		{availableSources}
-		onSourceChange={handleSourceChange}
+		onSourceChange={pickSource}
 		onDownload={canDownload ? downloadEpisode : undefined}
 		downloadStarted={Boolean(downloadCurrent)}
 	/>

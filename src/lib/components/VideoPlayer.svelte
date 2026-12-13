@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, onDestroy, untrack } from 'svelte';
 	import { invoke, isTauri } from '@tauri-apps/api/core';
-	import { CaretDoubleLeft, CaretDoubleRight, Check, WarningCircle } from 'phosphor-svelte';
+	import { CaretDoubleLeft, CaretDoubleRight, WarningCircle } from 'phosphor-svelte';
 	import { settingsStore, type FitMode } from '#lib/stores/settings.svelte';
 	import type Hls from 'hls.js';
 	import type {
@@ -46,23 +46,9 @@
 		downloadStarted?: boolean;
 		/** Extra request headers for HLS playlist and segment fetches (a rule's UA/Referer). */
 		requestHeaders?: Record<string, string>;
-		/** True while the caller is still resolving a playable URL: the waiting stage. */
+		/** True while the caller is still resolving a playable URL: the surface
+		 *  shows its usual spinner over the film area and nothing else. */
 		resolving?: boolean;
-		/** The waiting stage's one line; defaults to `正在查找播放地址…`. */
-		resolvingHint?: string;
-		/** In-place recovery: what failed and the line/episode pickers that fix it. */
-		recovery?: {
-			title: string;
-			detail?: string;
-			lines: { id: string; label: string; meta?: string; active: boolean }[];
-			lineLabel?: string;
-			episodes?: { id: string; label: string; active: boolean }[];
-			onLine: (id: string) => void;
-			onEpisode?: (id: string) => void;
-			onRetry?: () => void;
-			onLeave?: () => void;
-			leaveLabel?: string;
-		} | null;
 	}
 
 	let {
@@ -88,9 +74,7 @@
 		onDownload,
 		downloadStarted = false,
 		requestHeaders = {},
-		resolving = false,
-		resolvingHint = '',
-		recovery = null
+		resolving = false
 	}: Props = $props();
 
 	let videoEl: HTMLVideoElement;
@@ -127,11 +111,6 @@
 	let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
 	let waitingTimer: ReturnType<typeof setTimeout> | null = null;
 
-	/* The waiting stage owns its clock: the caller only says "still resolving". */
-	let resolvingStartedAt = 0;
-	let resolvingWaited = $state(0);
-	let resolvingTimer: ReturnType<typeof setInterval> | null = null;
-
 	/* Which `type:src` is loaded, and the generation that owns it: the player
 	   survives a resolve, a line switch and a failure, so the address arrives as
 	   a prop change rather than at mount. The sentinel is a value no real key can
@@ -164,38 +143,10 @@
 	let currentInstanceId = $state(0);
 	let nextInstanceId = $state(1);
 
+	/* A resolve in flight has nothing to play: keep the surface quiet. */
 	$effect(() => {
 		if (!resolving) return;
-		/* Nothing is playable while a resolve is in flight: no audio under the
-		   waiting stage. */
 		videoEl?.pause();
-		resolvingStartedAt = Date.now();
-		resolvingWaited = 0;
-		resolvingTimer = setInterval(() => {
-			resolvingWaited = Math.floor((Date.now() - resolvingStartedAt) / 1000);
-		}, 1000);
-		return () => {
-			if (resolvingTimer) clearInterval(resolvingTimer);
-			resolvingTimer = null;
-		};
-	});
-
-	/*
-	 * The caller cleared its recovery panel: that is a retry. When the address is
-	 * unchanged the source effect below has nothing to do, so the stage rebuilds
-	 * the same pipeline here; a changed address is left to that effect.
-	 */
-	let hadRecovery = false;
-	$effect(() => {
-		if (recovery) {
-			hadRecovery = true;
-			return;
-		}
-		if (!hadRecovery) return;
-		hadRecovery = false;
-		const key = src ? `${type}:${src}` : '';
-		if (key !== loadedSourceKey) return;
-		untrack(() => loadSource(src, type));
 	});
 
 	/*
@@ -685,7 +636,7 @@
 		};
 	}
 
-	/** One failure path: the stage's card and the caller's recovery see the same thing. */
+	/** One failure path: the surface says it, and the caller hears it too. */
 	function fail(message: string) {
 		error = message;
 		onError?.(message);
@@ -1049,7 +1000,7 @@
 	tabindex="0"
 	aria-label={showControls ? '隐藏播放控件' : '显示播放控件'}
 >
-	{#if (loading || waiting) && !resolving && !recovery}
+	{#if loading || waiting || resolving}
 		<div class="pointer-events-none absolute inset-0 z-10 grid place-items-center">
 			<div
 				class="player-chrome grid size-11 place-items-center rounded-full bg-[var(--player-chrome)] text-white"
@@ -1059,7 +1010,7 @@
 		</div>
 	{/if}
 
-	{#if error && !recovery}
+	{#if error}
 		<div
 			class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-black/75 px-6 text-center text-white"
 			role="alert"
@@ -1068,7 +1019,7 @@
 				<WarningCircle size={22} aria-hidden="true" />
 			</div>
 			<p class="text-[15px] font-semibold">{error}</p>
-			<p class="text-[12.5px] text-white/60">可以重试，或返回上一页换一个片源</p>
+			<p class="text-[12.5px] text-white/60">可以重试，或在播放设置里换一条线路</p>
 			<div class="mt-3 flex items-center gap-2">
 				<button
 					type="button"
@@ -1085,124 +1036,6 @@
 					返回
 				</button>
 			</div>
-		</div>
-	{/if}
-
-	{#if recovery}
-		<div
-			class="player-hud absolute inset-0 z-[80] overflow-y-auto overscroll-contain bg-black text-white"
-		>
-			<div class="flex min-h-full items-center justify-center px-6 py-8">
-				<div class="w-full max-w-[28rem] text-center">
-					<div class="mx-auto grid size-11 place-items-center rounded-full bg-white/10">
-						<WarningCircle size={20} aria-hidden="true" />
-					</div>
-					<p class="mt-3 text-[15px] font-semibold">{recovery.title}</p>
-					{#if recovery.detail}
-						<p class="mx-auto mt-1 max-w-[23rem] text-[12.5px] leading-relaxed text-white/60">
-							{recovery.detail}
-						</p>
-					{/if}
-
-					{#if recovery.lines.length > 0}
-						<section class="mt-5 text-left" aria-labelledby="player-recovery-lines">
-							<h3 id="player-recovery-lines" class="mb-1.5 text-[11px] font-semibold text-white/55">
-								{recovery.lineLabel ?? '线路'}
-							</h3>
-							<ul class="flex flex-col gap-1.5">
-								{#each recovery.lines as line (line.id)}
-									<li>
-										<button
-											type="button"
-											onclick={() => recovery?.onLine(line.id)}
-											aria-current={line.active ? 'true' : undefined}
-											class="press flex min-h-9 w-full items-center gap-2 rounded-[10px] border px-3 text-left transition-colors pointer-coarse:min-h-11 {line.active
-												? 'border-accent/40 bg-accent/15 text-white'
-												: 'border-white/10 bg-white/5 text-white/70 hover:border-white/20 hover:bg-white/10 hover:text-white'}"
-										>
-											<span class="min-w-0 flex-1 truncate text-[12.5px] font-medium">
-												{line.label}
-											</span>
-											{#if line.active}
-												<Check
-													size={12}
-													weight="bold"
-													class="shrink-0 text-accent"
-													aria-hidden="true"
-												/>
-											{:else if line.meta}
-												<span class="tnum shrink-0 text-[10.5px] text-white/45">{line.meta}</span>
-											{/if}
-										</button>
-									</li>
-								{/each}
-							</ul>
-						</section>
-					{/if}
-
-					{#if recovery.episodes && recovery.episodes.length > 0}
-						<section class="mt-4 text-left" aria-labelledby="player-recovery-episodes">
-							<h3
-								id="player-recovery-episodes"
-								class="mb-1.5 text-[11px] font-semibold text-white/55"
-							>
-								选集
-							</h3>
-							<div class="grid grid-cols-4 gap-1.5 sm:grid-cols-6">
-								{#each recovery.episodes as episode (episode.id)}
-									<button
-										type="button"
-										onclick={() => recovery?.onEpisode?.(episode.id)}
-										aria-current={episode.active ? 'true' : undefined}
-										class="press flex h-9 min-w-0 items-center justify-center rounded-[10px] border px-1.5 text-[11.5px] font-medium transition-colors pointer-coarse:h-11 {episode.active
-											? 'border-accent/40 bg-accent/15 text-accent'
-											: 'border-white/10 bg-white/5 text-white/70 hover:border-white/20 hover:bg-white/10 hover:text-white'}"
-									>
-										<span class="truncate">{episode.label}</span>
-									</button>
-								{/each}
-							</div>
-						</section>
-					{/if}
-
-					<div class="mt-5 flex flex-wrap items-center justify-center gap-2">
-						{#if recovery.onRetry}
-							<button
-								type="button"
-								onclick={() => recovery?.onRetry?.()}
-								class="press h-9 rounded-full bg-accent px-5 text-[13px] font-semibold text-accent-label shadow-float hover:brightness-105 pointer-coarse:h-11"
-							>
-								重试
-							</button>
-						{/if}
-						{#if recovery.onLeave}
-							<button
-								type="button"
-								onclick={() => recovery?.onLeave?.()}
-								class="press h-9 rounded-full border border-white/15 px-5 text-[13px] font-medium text-white/70 hover:border-white/25 hover:text-white pointer-coarse:h-11"
-							>
-								{recovery.leaveLabel ?? '返回'}
-							</button>
-						{/if}
-					</div>
-				</div>
-			</div>
-		</div>
-	{/if}
-
-	{#if resolving}
-		<div
-			class="player-hud absolute inset-0 z-[80] flex flex-col items-center justify-center gap-3 bg-black px-6 text-center text-white"
-			role="status"
-			aria-live="polite"
-		>
-			<div
-				class="player-chrome grid size-12 place-items-center rounded-full bg-[var(--player-chrome)]"
-			>
-				<Spinner class="size-5" label="正在查找播放地址" />
-			</div>
-			<p class="text-[15px] font-semibold">{resolvingHint || '正在查找播放地址…'}</p>
-			<p class="tnum text-[12px] leading-relaxed text-white/60">已等待 {resolvingWaited} 秒</p>
 		</div>
 	{/if}
 

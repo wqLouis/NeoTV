@@ -304,6 +304,14 @@
 	 */
 	.sheet {
 		--sheet-top: max(0.75rem, var(--safe-top), var(--corner-safe));
+
+		/*
+		 * A column, so the panel can be shorter than its content and let the body
+		 * scroll. A `display` on a <dialog> outranks the UA's closed rule, hence
+		 * the explicit pair below: without it the sheet stays painted while shut.
+		 */
+		display: flex;
+		flex-direction: column;
 		--sheet-right: max(0.75rem, var(--safe-right), var(--corner-safe));
 		--sheet-bottom: max(0.75rem, var(--safe-bottom), var(--corner-safe));
 
@@ -315,6 +323,10 @@
 		max-height: calc(var(--app-h) - var(--sheet-top) - var(--sheet-bottom));
 		background: transparent;
 		box-shadow: var(--elevation-menu);
+	}
+
+	.sheet:not([open]) {
+		display: none;
 	}
 
 	.sheet:modal {

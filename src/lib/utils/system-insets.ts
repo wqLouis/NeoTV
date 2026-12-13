@@ -108,6 +108,11 @@ export function initSystemInsets(): () => void {
 /** Full-screen the system bars for the player; restore them on the way out. */
 export function setImmersive(value: boolean) {
 	bridge()?.setImmersive(value);
+	/* The surface is black either way, so the palette follows it: toasts and
+	   anything else portaled to <body> would otherwise stay in the light theme. */
+	if (typeof document === 'undefined') return;
+	if (value) document.documentElement.dataset.surface = 'player';
+	else delete document.documentElement.dataset.surface;
 }
 
 /**

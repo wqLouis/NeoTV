@@ -251,7 +251,13 @@
 	--toast-gap-bottom: 1rem;
 }
 
-.dark {
+.dark,
+/*
+ * A player is always dark, whatever the app's theme. Anything portaled over it
+ * (the toast stack lives on <body>) takes the dark palette with it, so a light
+ * snackbar never lands on a black frame. `setImmersive` owns this attribute.
+ */
+:root[data-surface='player'] {
 	--bg: #141416;
 	--bg-translucent: rgba(23, 23, 24, 0.72);
 	--bg-elev: #1f1f21;

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { toast } from 'svelte-sonner';
 	import VideoPlayer from '#lib/components/VideoPlayer.svelte';
 	import { historyStore } from '#lib/stores/history.svelte';
 	import { settingsStore } from '#lib/stores/settings.svelte';
@@ -42,8 +43,6 @@
 	let status = $state<'resolving' | 'ready' | 'error'>('resolving');
 	let media = $state<MediaResolution | null>(null);
 	let error = $state<AnimeError | null>(null);
-	/* A playback failure from the player itself, as opposed to a resolve failure. */
-	let failure = $state<string | null>(null);
 	let token = 0;
 	let primed = false;
 	/* The last episode written to history, so re-resolving the same episode (a
@@ -64,34 +63,15 @@
 	);
 	const described = $derived(describeAnimeError(error));
 
-	/*
-	 * The failed stage's own pickers, handed to the player so nothing unmounts:
-	 * the same roads and episodes the sheet offered, with callbacks that
-	 * re-resolve in place. Leaving the player stays the secondary action.
-	 */
-	const recovery = $derived.by(() => {
-		if (status !== 'error' && !failure) return null;
-		return {
-			title: failure ? '这条线路放不了' : described.title,
-			detail: failure ?? described.detail,
-			lines: roads.map((entry, index) => ({
-				id: String(index),
-				label: entry.name,
-				meta: `${entry.urls.length} 集`,
-				active: index === activeRoad
-			})),
-			episodes: episodes.map((entry, index) => ({
-				id: String(index),
-				label: entry.episode,
-				active: index === activeEpisode
-			})),
-			onLine: (id: string) => pickRoad(Number(id)),
-			onEpisode: (id: string) => pickEpisode(Number(id)),
-			onRetry: road ? retry : undefined,
-			onLeave: close,
-			leaveLabel: '返回片源'
-		};
-	});
+	/* 播放设置 lists the roads as 线路, so a failed episode is one tap from
+	   another source without the player ever leaving the screen. */
+	const lineOptions = $derived(
+		roads.map((entry, index) => ({
+			source_code: String(index),
+			source_name: entry.name,
+			episodes: entry.urls.length
+		}))
+	);
 
 	/**
 	 * The sniffing pass. Rust runs it either way: a hidden Tauri webview on
@@ -147,7 +127,6 @@
 		status = 'resolving';
 		media = null;
 		error = null;
-		failure = null;
 		onprogress?.(activeRoad, index);
 		recordHistory(activeRoad, index, url);
 
@@ -166,13 +145,15 @@
 			if (request !== token) return;
 			error = toAnimeError(cause);
 			status = 'error';
+			const described = describeAnimeError(error);
+			toast.error(described.title, { description: '换一条线路或重新选集再试。' });
 		}
 	}
 
 	/**
-	 * Recovery pickers. Both stay inside the player: a road change starts at its
-	 * first episode, re-picking the same road or episode retries it, and
-	 * `resolve` clears the failure, so the panel gives way to the waiting line.
+	 * 播放设置 is the switch: a road change starts at its first episode, and
+	 * re-picking the same road or episode retries it. Nothing here unmounts the
+	 * player, so the chrome never disappears between attempts.
 	 */
 	function pickRoad(index: number) {
 		const next = Math.min(Math.max(index, 0), Math.max(roads.length - 1, 0));
@@ -200,13 +181,13 @@
 
 	function handlePlayerError(message: string) {
 		console.error('[AnimePlayer] playback error:', message);
-		token += 1;
-		failure = '视频流没有响应，换一条线路或重新选集。';
+		toast.error('这条线路放不了', { description: '在播放设置里换一条线路。' });
 	}
 
-	function retry() {
-		failure = null;
-		void resolve(activeEpisode);
+	function handleSourceChange(source: { source_code: string }) {
+		const index = Number(source.source_code);
+		if (!Number.isFinite(index) || index === activeRoad) return;
+		pickRoad(index);
 	}
 
 	function portal(node: HTMLElement) {
@@ -256,9 +237,9 @@
 <svelte:window
 	onkeydown={(event) => {
 		if (event.key !== 'Escape') return;
-		/* While the film plays, the player owns Escape (it exits fullscreen);
-		   on the recovery panel it is the way back out. */
-		if (status === 'ready' && !failure) return;
+		/* The player owns Escape while a film is up (it exits fullscreen); before
+		   that it is the way back out. */
+		if (status === 'ready') return;
 		event.preventDefault();
 		close();
 	}}
@@ -284,6 +265,8 @@
 		onError={handlePlayerError}
 		onReturn={close}
 		resolving={status === 'resolving'}
-		{recovery}
+		availableSources={lineOptions}
+		currentSourceIndex={activeRoad}
+		onSourceChange={handleSourceChange}
 	/>
 </div>
