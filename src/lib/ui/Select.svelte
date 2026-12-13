@@ -172,7 +172,7 @@
 	aria-label={label}
 	onclick={toggle}
 	onkeydown={onTriggerKeydown}
-	class="field tap inline-flex min-w-0 items-center justify-between gap-1.5 rounded-full border-0 text-left text-label outline-none {metrics[
+	class="field tap inline-flex min-w-0 items-center justify-between gap-1.5 rounded-full border-0 text-left text-label outline-none pointer-coarse:!min-h-0 {metrics[
 		size
 	]} {className}"
 >

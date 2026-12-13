@@ -36,12 +36,18 @@
 		onchange?.(next);
 	}
 
-	/* Coarse pointers get a full touch target; the pill grows with it so the
-	   thumb shadow still matches the option. */
+	/*
+	 * The pill keeps its size; the touch target grows around it. A 44 px pill is
+	 * thick enough to read as a different control, and three of them in a row
+	 * looked like a slab on a phone — the halo gives the thumb the target
+	 * without redrawing the control.
+	 */
 	const heights = {
-		sm: 'h-7 text-[11px] pointer-coarse:h-11',
-		md: 'h-8 text-[12px] pointer-coarse:h-11'
+		sm: 'h-7 text-[11px]',
+		md: 'h-8 text-[12px]'
 	};
+	const halo =
+		"pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2 pointer-coarse:after:rounded-full pointer-coarse:after:content-['']";
 </script>
 
 <div
@@ -63,7 +69,7 @@
 			onclick={() => select(option.value)}
 			class="relative z-10 inline-flex min-w-0 flex-1 items-center justify-center gap-1 rounded-full px-3 font-medium whitespace-nowrap transition-colors duration-(--dur-2) {heights[
 				size
-			]} {option.value === value ? 'text-label' : 'text-label-2 hover:text-label'}"
+			]} {halo} {option.value === value ? 'text-label' : 'text-label-2 hover:text-label'}"
 		>
 			{#if option.icon}
 				<option.icon size={12} aria-hidden="true" />

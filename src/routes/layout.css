@@ -276,12 +276,6 @@
 	--fill-2: rgba(255, 255, 255, 0.11);
 	--fill-3: rgba(255, 255, 255, 0.18);
 
-	--accent: #ff9f0a;
-	--accent-strong: #ffb340;
-	--accent-soft: rgba(255, 159, 10, 0.16);
-	--accent-label: #180c00;
-	--accent-text: #ffb340;
-
 	--good: #32d74b;
 	--warn: #ff9f0a;
 	--bad: #ff453a;
@@ -305,6 +299,21 @@
 	--scrollbar-hover: rgba(255, 255, 255, 0.34);
 	--selection: rgba(255, 159, 10, 0.3);
 	--seg-thumb: rgba(255, 255, 255, 0.22);
+}
+
+/*
+ * The accent is not part of a *surface's* palette: a nested `.dark` panel (the
+ * player's settings sheet) must keep whatever accent the app is using, including
+ * a Material You one written inline on <html>. Only the root, dark or in the
+ * player, falls back to the built-in orange.
+ */
+:root.dark,
+:root[data-surface='player'] {
+	--accent: #ff9f0a;
+	--accent-strong: #ffb340;
+	--accent-soft: rgba(255, 159, 10, 0.16);
+	--accent-label: #180c00;
+	--accent-text: #ffb340;
 }
 
 :root {

@@ -922,7 +922,7 @@
 				<legend class="mb-2 text-caption font-medium text-label-2">
 					{kind === 'tv' ? '剧集分类' : kind === 'anime' ? '标签' : '类型'}
 				</legend>
-				<div class="flex flex-wrap gap-1.5">
+				<div class="flex flex-wrap gap-1.5 pointer-coarse:gap-y-3">
 					{#each sheetChoices as item (item.value)}
 						<Chip
 							size="md"
@@ -939,7 +939,7 @@
 			{#if kind === 'movie'}
 				<fieldset class="mb-5">
 					<legend class="mb-2 text-caption font-medium text-label-2">地区</legend>
-					<div class="flex flex-wrap gap-1.5">
+					<div class="flex flex-wrap gap-1.5 pointer-coarse:gap-y-3">
 						<Chip size="md" selected={country === ''} onclick={() => apply({ country: '' })}>
 							全部
 						</Chip>
@@ -953,7 +953,7 @@
 
 				<fieldset>
 					<legend class="mb-2 text-caption font-medium text-label-2">评分</legend>
-					<div class="flex flex-wrap gap-1.5">
+					<div class="flex flex-wrap gap-1.5 pointer-coarse:gap-y-3">
 						{#each ranges as item (item.value)}
 							<Chip
 								size="md"
@@ -968,7 +968,7 @@
 			{:else if kind === 'anime'}
 				<fieldset class="mb-5">
 					<legend class="mb-2 text-caption font-medium text-label-2">评分</legend>
-					<div class="flex flex-wrap gap-1.5">
+					<div class="flex flex-wrap gap-1.5 pointer-coarse:gap-y-3">
 						{#each animeScoreOptions as item (item.value)}
 							<Chip
 								size="md"
@@ -983,7 +983,7 @@
 
 				<fieldset>
 					<legend class="mb-2 text-caption font-medium text-label-2">年份</legend>
-					<div class="flex flex-wrap gap-1.5">
+					<div class="flex flex-wrap gap-1.5 pointer-coarse:gap-y-3">
 						{#each animeYearOptions as item (item.value)}
 							<Chip
 								size="md"
