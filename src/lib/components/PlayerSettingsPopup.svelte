@@ -162,8 +162,8 @@
 					type="button"
 					class="tap press grid size-7 shrink-0 place-items-center rounded-full text-label-2 transition-colors hover:bg-fill hover:text-label"
 					onclick={onDownload}
-					aria-label={downloadStarted ? '本集已加入下载，打开下载列表' : '下载本集'}
-					title={downloadStarted ? '已加入下载' : '下载本集'}
+					aria-label="下载选集"
+					title={downloadStarted ? '本集已加入下载 · 选择其他集' : '下载选集'}
 				>
 					{#if downloadStarted}
 						<Check class="size-3.5 text-accent" weight="bold" aria-hidden="true" />

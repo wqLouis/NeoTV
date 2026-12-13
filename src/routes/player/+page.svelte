@@ -13,6 +13,7 @@
 	import { parsePlayUrl, getVideoDetail } from '#lib/api/search';
 	import VideoPlayer from '#lib/components/VideoPlayer.svelte';
 	import VideoSourceOverlay from '#lib/components/VideoSourceOverlay.svelte';
+	import EpisodeDownloadPicker from '#lib/components/EpisodeDownloadPicker.svelte';
 	import { toast } from 'svelte-sonner';
 	import type { DoubanSubject } from '#lib/api/douban';
 
@@ -106,47 +107,86 @@
 	 * own — before `fetch_media_url` rewrote it — with the source list and the
 	 * fragment stripped exactly as the player strips them.
 	 */
-	const downloadUrl = $derived.by(() => {
-		const raw = episodes[currentEpisodeIndex]?.url ?? page.url.searchParams.get('url') ?? '';
+	function episodeUrl(episode: { url: string } | undefined): string {
+		const raw = episode?.url ?? page.url.searchParams.get('url') ?? '';
 		return raw.split('$$$')[0].split('#')[0].trim();
-	});
+	}
+	const downloadUrl = $derived(episodeUrl(episodes[currentEpisodeIndex]));
 	const canDownload = $derived(isTauri() && /m3u8/i.test(downloadUrl));
+	const sourceCode = $derived(page.url.searchParams.get('source'));
 	const downloadCurrent = $derived(
 		downloadsStore.find({
 			title,
-			source: page.url.searchParams.get('source'),
+			source: sourceCode,
 			episode: episodes[currentEpisodeIndex]?.episode ?? null
 		})
 	);
-	let downloadBusy = $state(false);
 
-	async function downloadEpisode() {
-		/* Already queued, running or on disk: the chip is a way to the list, not a
-		   second copy of the same episode. */
-		if (downloadCurrent) {
-			goto(resolve('/downloads'));
+	/* A series is watched in runs, so the picker asks which episodes; a film has
+	   exactly one, and asking would be a page for a single row. */
+	let downloadOpen = $state(false);
+	let downloadBusy = $state(false);
+	const pickableEpisodes = $derived(
+		episodes.map((episode) => ({
+			label: episode.episode || '正片',
+			existing: Boolean(
+				downloadsStore.find({ title, source: sourceCode, episode: episode.episode ?? null })
+			)
+		}))
+	);
+
+	function openDownload() {
+		if (episodes.length <= 1) {
+			void queueEpisodes([0]);
 			return;
 		}
-		if (downloadBusy || !canDownload) return;
+		downloadOpen = true;
+	}
+
+	/**
+	 * Queues the chosen episodes. The Rust downloader runs two at a time and
+	 * keeps the rest queued, so handing it a whole season is safe; anything that
+	 * is not an HLS playlist is skipped instead of failing the batch.
+	 */
+	async function queueEpisodes(indices: number[]) {
+		if (downloadBusy) return;
 		downloadBusy = true;
+		let queued = 0;
+		let failed = 0;
 		try {
-			await downloadsStore.start({
-				url: downloadUrl,
-				title: title || '未命名影片',
-				source: page.url.searchParams.get('source') ?? undefined,
-				cover: cover || undefined,
-				episode: episodes[currentEpisodeIndex]?.episode
-			});
-			toast.success('已加入下载', {
-				description: episodes[currentEpisodeIndex]?.episode,
-				action: { label: '查看', onClick: () => goto(resolve('/downloads')) }
-			});
-		} catch (e) {
-			console.error('[Player] download_start failed:', e);
-			toast.error('无法开始下载', { description: downloadErrorMessage(e) });
+			for (const index of indices) {
+				const episode = episodes[index];
+				const url = episodeUrl(episode);
+				if (!episode || !/m3u8/i.test(url)) {
+					failed += 1;
+					continue;
+				}
+				try {
+					await downloadsStore.start({
+						url,
+						title: title || '未命名影片',
+						source: sourceCode ?? undefined,
+						cover: cover || undefined,
+						episode: episode.episode
+					});
+					queued += 1;
+				} catch (cause) {
+					console.error('[Player] download_start failed:', cause);
+					failed += 1;
+				}
+			}
 		} finally {
 			downloadBusy = false;
 		}
+
+		if (queued === 0) {
+			toast.error('无法开始下载', { description: '这些集没有可以直接下载的播放列表。' });
+			return;
+		}
+		toast.success(queued > 1 ? `已加入 ${queued} 集下载` : '已加入下载', {
+			description: failed > 0 ? `${failed} 集没有可下载的播放列表` : title,
+			action: { label: '查看', onClick: () => goto(resolve('/downloads')) }
+		});
 	}
 
 	async function loadVideoDetail() {
@@ -487,7 +527,7 @@
 		onReturn={goBack}
 		{availableSources}
 		onSourceChange={pickSource}
-		onDownload={canDownload ? downloadEpisode : undefined}
+		onDownload={canDownload ? openDownload : undefined}
 		downloadStarted={Boolean(downloadCurrent)}
 	/>
 </div>
@@ -497,4 +537,12 @@
 	open={showSourceOverlay}
 	onOpenChange={(open) => (showSourceOverlay = open)}
 	onPlay={handleOverlayPlay}
+/>
+
+<EpisodeDownloadPicker
+	bind:open={downloadOpen}
+	title={title || '未命名影片'}
+	summary={`共 ${episodes.length} 集`}
+	episodes={pickableEpisodes}
+	onconfirm={queueEpisodes}
 />

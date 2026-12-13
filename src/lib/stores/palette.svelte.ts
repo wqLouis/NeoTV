@@ -1,3 +1,4 @@
+import { browser } from '$app/env';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { settingsStore } from '#lib/stores/settings.svelte';
 import { themeStore } from '#lib/stores/theme.svelte';
@@ -116,6 +117,25 @@ function createSystemPaletteStore() {
 		}
 
 		clear();
+	}
+
+	/*
+	 * The palette owns its own update, instead of being called from a page
+	 * effect: the surfaces it writes are global, and a scheme that arrives after
+	 * mount (the host answers asynchronously) or a theme switch made from a
+	 * sheet must repaint even on a surface that never mounted the layout again.
+	 * An effect root keeps that subscription alive for the life of the app.
+	 */
+	if (browser) {
+		$effect.root(() => {
+			$effect(() => {
+				void settingsStore.followSystemAccent;
+				void themeStore.resolved;
+				void scheme;
+				void highlight;
+				apply();
+			});
+		});
 	}
 
 	return {

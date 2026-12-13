@@ -1,12 +1,13 @@
 import { isTauri } from '@tauri-apps/api/core';
 import {
 	cancelDownload,
-	downloadDirectory,
 	downloadErrorMessage,
+	downloadFolder,
 	downloadKey,
 	isDownloadRunning,
 	listDownloads,
 	removeDownload,
+	setDownloadDirectory,
 	startDownload,
 	type DownloadItem,
 	type DownloadRequest
@@ -19,13 +20,70 @@ import {
  * events), and the player only reads one snapshot so its download button can
  * say whether the episode is already in the folder.
  */
+/**
+ * The Android host's foreground-service switch. A downloader lives in the app
+ * process, so the system may stop it the moment the app leaves the screen;
+ * saying "downloads are running" raises the service that keeps the process
+ * alive, and saying the last one settled gives it back. Absent on every other
+ * platform (and in the browser preview), where nothing can suspend the work.
+ */
+interface DownloadHost {
+	setDownloading?: (active: boolean, label: string) => void;
+}
+
+function downloadHost(): DownloadHost | null {
+	if (typeof window === 'undefined') return null;
+	const candidate = (window as unknown as { NeoTVAndroid?: DownloadHost }).NeoTVAndroid;
+	return candidate && typeof candidate.setDownloading === 'function' ? candidate : null;
+}
+
+/** How often the store re-reads the queue while something is running. */
+const RUNNING_POLL = 2500;
+
 function createDownloadsStore() {
 	let items = $state<DownloadItem[]>([]);
 	let directory = $state('');
+	let defaultDirectory = $state('');
+	let customDirectory = $state(false);
 	let loading = $state(false);
 	let refreshing = $state(false);
 	let loaded = $state(false);
 	let error = $state<string | null>(null);
+	/* What the host was last told; only changes are sent over the bridge. */
+	let serviceLabel = '';
+	let runningTimer: ReturnType<typeof setTimeout> | null = null;
+
+	/**
+	 * Keeps the host's foreground service in step with the queue, and keeps
+	 * polling while anything runs — which is how the service is lowered when the
+	 * last file lands, even if no 下载 surface is on screen.
+	 */
+	function syncBackground() {
+		const running = items.filter(isDownloadRunning).length;
+		const label = running > 0 ? `正在下载 ${running} 个影片` : '';
+		if (label !== serviceLabel) {
+			const host = downloadHost();
+			if (host) {
+				try {
+					host.setDownloading?.(running > 0, label);
+				} catch (cause) {
+					console.warn('[Downloads] foreground service failed:', cause);
+				}
+			}
+			serviceLabel = label;
+		}
+
+		if (running === 0) {
+			if (runningTimer !== null) clearTimeout(runningTimer);
+			runningTimer = null;
+			return;
+		}
+		if (runningTimer !== null) return;
+		runningTimer = setTimeout(async () => {
+			runningTimer = null;
+			await refresh();
+		}, RUNNING_POLL);
+	}
 
 	/** Running first, newest first inside each group: the live work is the news. */
 	function arrange(next: DownloadItem[]): DownloadItem[] {
@@ -55,6 +113,7 @@ function createDownloadsStore() {
 			return false;
 		} finally {
 			loading = false;
+			syncBackground();
 		}
 	}
 
@@ -74,6 +133,7 @@ function createDownloadsStore() {
 		} finally {
 			refreshing = false;
 			loading = false;
+			syncBackground();
 		}
 	}
 
@@ -82,19 +142,34 @@ function createDownloadsStore() {
 		await load();
 	}
 
-	async function loadDirectory(): Promise<void> {
-		if (!isTauri() || directory) return;
+	async function loadDirectory(force = false): Promise<void> {
+		if (!isTauri() || (directory && !force)) return;
 		try {
-			directory = await downloadDirectory();
+			const folder = await downloadFolder();
+			directory = folder.path;
+			defaultDirectory = folder.defaultPath;
+			customDirectory = folder.custom;
 		} catch (cause) {
 			console.error('[Downloads] download_directory failed:', cause);
 		}
+	}
+
+	/**
+	 * Sets the folder new downloads land in; the list follows it. Finished files
+	 * stay in the folder they were written to, and the list keeps reading both.
+	 */
+	async function chooseDirectory(path: string | null): Promise<string> {
+		directory = await setDownloadDirectory(path);
+		await loadDirectory(true);
+		await refresh();
+		return directory;
 	}
 
 	async function start(request: DownloadRequest): Promise<DownloadItem> {
 		const item = await startDownload(request);
 		items = arrange([item, ...items.filter((existing) => existing.id !== item.id)]);
 		loaded = true;
+		syncBackground();
 		return item;
 	}
 
@@ -106,6 +181,7 @@ function createDownloadsStore() {
 	async function remove(id: string): Promise<void> {
 		await removeDownload(id);
 		items = items.filter((item) => item.id !== id);
+		syncBackground();
 	}
 
 	function find(match: {
@@ -123,6 +199,12 @@ function createDownloadsStore() {
 		},
 		get directory() {
 			return directory;
+		},
+		get defaultDirectory() {
+			return defaultDirectory;
+		},
+		get customDirectory() {
+			return customDirectory;
 		},
 		get loading() {
 			return loading;
@@ -145,6 +227,7 @@ function createDownloadsStore() {
 		refresh,
 		ensureLoaded,
 		loadDirectory,
+		chooseDirectory,
 		start,
 		cancel,
 		remove,

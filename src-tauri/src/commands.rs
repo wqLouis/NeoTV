@@ -295,10 +295,19 @@ pub async fn download_remove(app: AppHandle, id: String) -> Result<(), String> {
     downloader::remove(&app, &id).await
 }
 
-/// The folder downloads land in, so a UI can reveal it.
+/// The folder downloads land in, so a UI can reveal it — and the default it
+/// falls back to, so the settings row can offer that fallback only when it means
+/// something.
 #[tauri::command]
-pub fn download_directory(app: AppHandle) -> String {
-    downloader::directory(&app).to_string_lossy().into_owned()
+pub fn download_directory(app: AppHandle) -> downloader::DownloadFolder {
+    downloader::folder(&app)
+}
+
+/// Picks the folder new downloads are written to. `None` restores the platform
+/// default; the current folder is returned either way.
+#[tauri::command]
+pub fn download_set_directory(app: AppHandle, path: Option<String>) -> Result<String, String> {
+    downloader::set_directory(&app, path.as_deref())
 }
 
 // ---------------------------------------------------------------------------

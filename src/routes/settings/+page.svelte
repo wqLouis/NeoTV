@@ -3,6 +3,9 @@
 	import { settingsStore } from '#lib/stores/settings.svelte';
 	import { themeStore, type Theme } from '#lib/stores/theme.svelte';
 	import { systemPaletteStore } from '#lib/stores/palette.svelte';
+	import { downloadsStore } from '#lib/stores/downloads.svelte';
+	import { pickDownloadFolder } from '#lib/api/downloads';
+	import { isAndroidHost } from '#lib/utils/reveal';
 	import { modalStore } from '#lib/stores/modal.svelte';
 	import SettingsGroup from '#lib/ui/SettingsGroup.svelte';
 	import SettingsRow from '#lib/ui/SettingsRow.svelte';
@@ -27,7 +30,13 @@
 	/* The desktop shell is an escape hatch for a touch device; on a fine pointer
 	   it is already what you get, so the row would be a switch with no effect. */
 	let canUseDesktopLayout = $state(false);
+	/* Android keeps downloads inside the app's own storage, so a folder picker
+	   there would promise a place the viewer cannot open. */
+	let canChooseDownloadFolder = $state(false);
+	let folderBusy = $state(false);
 	onMount(() => {
+		canChooseDownloadFolder = isTauri() && !isAndroidHost();
+		if (canChooseDownloadFolder) void downloadsStore.loadDirectory();
 		if (typeof window !== 'undefined') {
 			canUseDesktopLayout = !isTauri() || window.matchMedia('(pointer: coarse)').matches;
 		}
@@ -40,6 +49,39 @@
 			canUseSystemDecorations = false;
 		}
 	});
+
+	/** The folder picker: the platform's own dialog, then the Rust side remembers it. */
+	async function chooseDownloadFolder() {
+		if (folderBusy) return;
+		folderBusy = true;
+		try {
+			const chosen = await pickDownloadFolder();
+			if (!chosen) return;
+			await downloadsStore.chooseDirectory(chosen);
+			toast.success('下载位置已更新', { description: chosen });
+		} catch (error) {
+			toast.error('无法设置下载位置', {
+				description: error instanceof Error ? error.message : String(error)
+			});
+		} finally {
+			folderBusy = false;
+		}
+	}
+
+	async function resetDownloadFolder() {
+		if (folderBusy) return;
+		folderBusy = true;
+		try {
+			const folder = await downloadsStore.chooseDirectory(null);
+			toast.success('已恢复默认下载位置', { description: folder });
+		} catch (error) {
+			toast.error('无法恢复默认下载位置', {
+				description: error instanceof Error ? error.message : String(error)
+			});
+		} finally {
+			folderBusy = false;
+		}
+	}
 
 	async function toggleSystemDecorations(enabled: boolean) {
 		settingsStore.setUseSystemDecorations(enabled);
@@ -347,6 +389,39 @@
 			</SettingsRow>
 		{/if}
 	</SettingsGroup>
+
+	{#if canChooseDownloadFolder}
+		<SettingsGroup title="下载">
+			<SettingsRow label="保存位置" description={downloadsStore.directory || '正在读取下载位置…'}>
+				{#snippet trailing()}
+					<div class="flex items-center gap-1.5">
+						{#if downloadsStore.customDirectory}
+							<button
+								type="button"
+								disabled={folderBusy}
+								onclick={resetDownloadFolder}
+								class="press tap h-7 rounded-[7px] px-2 text-[11.5px] font-medium text-label-2 transition-colors hover:bg-fill hover:text-label disabled:opacity-40"
+							>
+								默认
+							</button>
+						{/if}
+						<button
+							type="button"
+							disabled={folderBusy}
+							onclick={chooseDownloadFolder}
+							class="press tap h-7 rounded-[7px] bg-fill px-2.5 text-[11.5px] font-medium text-label transition-colors hover:bg-fill-2 disabled:opacity-40"
+						>
+							更改…
+						</button>
+					</div>
+				{/snippet}
+			</SettingsRow>
+			<SettingsRow
+				label="已下载的文件"
+				description="改到新文件夹只影响之后的下载；已完成的文件留在原来的位置，仍会出现在下载列表里"
+			/>
+		</SettingsGroup>
+	{/if}
 
 	<SettingsGroup title="片源">
 		{#each builtinApis as [key, site] (key)}

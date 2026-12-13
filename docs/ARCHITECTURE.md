@@ -279,7 +279,12 @@ stale segment is worse than a refetch. The budget in Settings caps this tier.
 
 A download is one playlist walked once, written as a single MP4 into the
 viewer's own video folder — `~/Videos/NeoTV` on Windows/Linux, `~/Movies/NeoTV`
-on macOS, the app data directory when the platform has no video folder.
+on macOS, the app data directory when the platform has no video folder. 设置 →
+下载 can point that at any folder (`download_set_directory`, remembered in the
+app config directory as `download-folder.json`); a folder that has since been
+deleted falls back to the default instead of failing every download, and the
+list reads the sidecars of **both** folders so switching does not hide files
+that are already on disk.
 
 ```
 download_start(request)                      gives back the queue entry at once
@@ -295,6 +300,12 @@ download_start(request)                      gives back the queue entry at once
     └── write <title>.json sidecar
 ```
 
+- **Queue**: two downloads walk their playlist at a time (`MAX_CONCURRENT`);
+  everything else sits in `queued`, holding a slot request on a semaphore, which
+  is what the list already draws as 排队中. A season handed over in one tap
+  therefore costs two playlists' worth of connections, not a hundred. The UI
+  never opens one download per episode by hand: `components/EpisodeDownloadPicker`
+  collects the chosen episodes and hands them to the same command.
 - **List**: `download_list` returns the in-process tasks first (with live
   progress) and then every sidecar in the folder, so the list survives restarts
   and stays meaningful if the folder is moved. Each item carries its source
@@ -305,15 +316,26 @@ download_start(request)                      gives back the queue entry at once
   (`/library?tab=downloads`), beside 收藏 and 历史 — the app's list grammar, not
   a separate destination. The player adds a 下载本集 chip next to 选集; the list
   polls `download_list` only while that tab is mounted and the document is
-  visible.
+  visible. Two more ways in share the same walker: 右键 → 下载 on a poster
+  (`utils/download-title.ts`) searches with the viewer's own sources and keeps
+  the first line that answers with a playlist, and a line row in the source
+  panel downloads that line's first playable episode. A folder picker is the one
+  desktop-only piece (`tauri-plugin-dialog`, `dialog:allow-open`), because
+  Android keeps downloads in app-private storage.
 - **Progress**: atomics per task; the window's OS progress bar (taskbar / Dock /
   launcher) shows one percentage averaged over all running downloads, and turns
   indeterminate while the remux runs. `download_cancel` flips a flag the writer
   checks between segments and removes the partial file.
 - **Notifications**: `tauri-plugin-notification` reports completion, failure and
-  cancellation. On Android the plugin needs its runtime permission; downloads
-  there are not yet backed by a foreground service, so the OS may stop the
-  process if the app is backgrounded for long.
+  cancellation. On Android the plugin needs its runtime permission.
+- **Background**: Android stops an app's process once the activity is gone, so a
+  downloader living in that process needs a promise the system recognises. The
+  downloads store tells the host over the `NeoTVAndroid` bridge whenever the set
+  of running tasks changes (`setDownloading(active, label)`), and
+  `DownloadService.kt` turns that into a `dataSync` foreground service with one
+  low-importance ongoing notification. The service is lowered when the last task
+  settles; the queue, progress, OS progress bar and completion notification all
+  stay in Rust.
 - **Codecs**: H.264 + AAC only. HEVC sources fail with a clear error rather than
   producing a broken file.
 

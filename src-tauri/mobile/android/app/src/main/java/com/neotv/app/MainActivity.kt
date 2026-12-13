@@ -425,6 +425,37 @@ class MainActivity : TauriActivity() {
 		}
 
 		/**
+		 * Raises or lowers the foreground service that keeps downloads running
+		 * while the app is not on screen.
+		 *
+		 * The queue itself stays in Rust: the page only reports whether anything
+		 * is running and what to say, and the host turns that into the promise
+		 * Android needs (a visible, ongoing notification) or gives the service
+		 * back. Called from the downloads store whenever a task starts, settles
+		 * or is read from disk, so a stale service cannot outlive the work.
+		 */
+		@JavascriptInterface
+		fun setDownloading(active: Boolean, label: String) {
+			window.decorView.post {
+				try {
+					if (active) {
+						DownloadService.start(
+							this@MainActivity,
+							label.ifBlank { "正在下载影片" },
+						)
+					} else {
+						DownloadService.stop(this@MainActivity)
+					}
+				} catch (error: Throwable) {
+					/* Android refuses a foreground service from the background; the
+					   download keeps running in the app process either way, so this
+					   is a lost guarantee, not a failed download. */
+					Log.w(TAG, "download service could not change state: $error")
+				}
+			}
+		}
+
+		/**
 		 * Opens a downloaded file with whatever the device installed for it. False
 		 * means nothing could take it (no player, a path outside the FileProvider's
 		 * roots); the page says so instead of going quiet.

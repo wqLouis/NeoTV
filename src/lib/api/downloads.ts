@@ -97,8 +97,39 @@ export async function removeDownload(id: string): Promise<void> {
 	await invoke('download_remove', { id });
 }
 
-export async function downloadDirectory(): Promise<string> {
-	return await invoke<string>('download_directory');
+export interface DownloadFolder {
+	/** The folder new downloads are written to. */
+	path: string;
+	/** What the platform picks when no folder has been chosen. */
+	defaultPath: string;
+	/** True once the viewer picked a folder of their own. */
+	custom: boolean;
+}
+
+/** Where downloads go, and the default the viewer can fall back to. */
+export async function downloadFolder(): Promise<DownloadFolder> {
+	return await invoke<DownloadFolder>('download_directory');
+}
+
+/**
+ * Picks the folder new downloads are written to; `null` restores the platform
+ * default. Answers with the folder now in use, so the caller never has to guess
+ * (a folder that no longer exists falls back instead of failing).
+ */
+export async function setDownloadDirectory(path: string | null): Promise<string> {
+	return await invoke<string>('download_set_directory', { path });
+}
+
+/** The folder picker the settings row opens. Desktop only: Android writes
+ *  downloads into the app's own storage, where a folder choice is meaningless. */
+export async function pickDownloadFolder(): Promise<string | null> {
+	const { open } = await import('@tauri-apps/plugin-dialog');
+	const chosen = await open({
+		directory: true,
+		multiple: false,
+		title: '选择下载位置'
+	});
+	return typeof chosen === 'string' ? chosen : null;
 }
 
 export { message as downloadErrorMessage };

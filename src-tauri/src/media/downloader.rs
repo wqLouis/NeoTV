@@ -45,10 +45,16 @@ use crate::media::remux;
 const FETCH_WINDOW: usize = 4;
 /// Folder created inside the viewer's video directory.
 const FOLDER: &str = "NeoTV";
+/// The viewer's own choice of folder, kept in the app's config directory.
+const DIRECTORY_CHOICE_FILE: &str = "download-folder.json";
 /// Longest file stem kept from a title, in characters.
 const MAX_STEM_CHARS: usize = 80;
 /// Sidecar extension; the media file beside it is always `.mp4`.
 const SIDECAR_EXTENSION: &str = "json";
+/// Downloads that are walking a playlist at the same time. One task already
+/// keeps [`FETCH_WINDOW`] segment requests in flight, so a whole season queued
+/// in one go has to wait its turn instead of opening a hundred sockets.
+const MAX_CONCURRENT: usize = 2;
 
 type Aes128CbcDec = cbc::Decryptor<Aes128>;
 
@@ -189,9 +195,17 @@ static TASKS: LazyLock<Mutex<BTreeMap<String, Arc<Task>>>> =
 #[cfg(desktop)]
 static REPORTED: Mutex<Option<u64>> = Mutex::new(None);
 
-/// The folder downloads are written to: `…/Videos/NeoTV`, `…/Movies/NeoTV` on
-/// macOS, or the app's own data directory when the platform has no video folder.
-pub fn directory(app: &AppHandle) -> PathBuf {
+/// Slots for the downloading state. A task holds one for as long as it walks
+/// its playlist; while it waits it stays `queued`, which is exactly what the
+/// list shows. Cancelling a queued task still works: it takes the slot, sees
+/// the flag and leaves without writing anything.
+static SLOTS: LazyLock<tokio::sync::Semaphore> =
+    LazyLock::new(|| tokio::sync::Semaphore::new(MAX_CONCURRENT));
+
+/// The folder downloads land in when the viewer has not picked one:
+/// `…/Videos/NeoTV`, `…/Movies/NeoTV` on macOS, or the app's own data directory
+/// when the platform has no video folder.
+fn default_directory(app: &AppHandle) -> PathBuf {
     match app.path().video_dir().ok().or_else(dirs::video_dir) {
         Some(base) => base.join(FOLDER),
         None => app
@@ -200,6 +214,110 @@ pub fn directory(app: &AppHandle) -> PathBuf {
             .unwrap_or_else(|_| PathBuf::from("."))
             .join("downloads"),
     }
+}
+
+fn choice_file(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_config_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join(DIRECTORY_CHOICE_FILE)
+}
+
+/// Persisted as `{ "directory": "/absolute/path" }`; `null` means the default.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct DirectoryChoice {
+    #[serde(default)]
+    directory: Option<String>,
+}
+
+fn read_choice(app: &AppHandle) -> DirectoryChoice {
+    std::fs::read(choice_file(app))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// The viewer's folder, when it is set and still exists.
+fn chosen_directory(app: &AppHandle) -> Option<PathBuf> {
+    let chosen = read_choice(app).directory?;
+    let path = PathBuf::from(chosen);
+    path.is_dir().then_some(path)
+}
+
+/// The folder downloads are written to. A folder the viewer picked wins; a
+/// folder that has since been deleted falls back to the platform default
+/// instead of failing every download.
+pub fn directory(app: &AppHandle) -> PathBuf {
+    chosen_directory(app).unwrap_or_else(|| default_directory(app))
+}
+
+/// Every folder a download list has to read: the active one first, then the
+/// default. A finished file stays in the folder it was written to, so switching
+/// folders must not make yesterday's downloads disappear from the list.
+fn roots(app: &AppHandle) -> Vec<PathBuf> {
+    let active = directory(app);
+    let default = default_directory(app);
+    if active == default {
+        return vec![active];
+    }
+    vec![active, default]
+}
+
+/// Where downloads go, for a settings row: the folder in use, the platform
+/// default it would fall back to, and whether the viewer picked it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadFolder {
+    pub path: String,
+    pub default_path: String,
+    pub custom: bool,
+}
+
+pub fn folder(app: &AppHandle) -> DownloadFolder {
+    let active = directory(app);
+    let default = default_directory(app);
+    DownloadFolder {
+        custom: active != default,
+        path: active.to_string_lossy().into_owned(),
+        default_path: default.to_string_lossy().into_owned(),
+    }
+}
+
+/// Sets — or with `None` clears — the folder downloads are written to, and
+/// returns where they will land. The folder is created when it is missing, so a
+/// fresh drive handed over by the picker starts working immediately.
+pub fn set_directory(app: &AppHandle, path: Option<&str>) -> Result<String, String> {
+    let target = match path.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => {
+            let chosen = PathBuf::from(value);
+            if !chosen.is_absolute() {
+                return Err("请选择一个绝对路径的文件夹".to_owned());
+            }
+            std::fs::create_dir_all(&chosen)
+                .map_err(|err| format!("无法创建这个文件夹：{err}"))?;
+            Some(chosen)
+        }
+        None => None,
+    };
+
+    let file = choice_file(app);
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    let choice = DirectoryChoice {
+        directory: target
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+    };
+    let encoded = serde_json::to_vec_pretty(&choice)
+        .map_err(|err| format!("无法保存下载位置：{err}"))?;
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, encoded).map_err(|err| format!("无法保存下载位置：{err}"))?;
+    std::fs::rename(&tmp, &file).map_err(|err| format!("无法保存下载位置：{err}"))?;
+
+    info!("Download folder: {}", directory(app).display());
+    Ok(directory(app).to_string_lossy().into_owned())
 }
 
 /// Registers a download and starts it. The returned item is the queue entry; the
@@ -242,7 +360,15 @@ pub fn start(app: AppHandle, request: DownloadRequest) -> DownloadItem {
     let worker = Arc::clone(&task);
 
     tauri::async_runtime::spawn(async move {
+        /* Queued until a slot is free: `run` is what flips the state to
+           `downloading`, so the list reads honestly while a season waits. */
+        let slot = SLOTS.acquire().await;
+        if slot.is_err() {
+            finish(&worker, Err("下载队列已关闭".to_owned()));
+            return;
+        }
         let outcome = run(&worker, &root).await;
+        drop(slot);
         finish(&worker, outcome);
     });
 
@@ -255,11 +381,12 @@ pub async fn list(app: &AppHandle) -> Vec<DownloadItem> {
     let mut items: Vec<DownloadItem> = TASKS.lock().values().map(snapshot).collect();
 
     let known: HashSet<String> = items.iter().map(|item| item.id.clone()).collect();
-    let root = directory(app);
 
-    for item in read_sidecars(&root).await {
-        if !known.contains(&item.id) {
-            items.push(item);
+    for root in roots(app) {
+        for item in read_sidecars(&root).await {
+            if !known.contains(&item.id) {
+                items.push(item);
+            }
         }
     }
 
@@ -280,6 +407,13 @@ pub fn cancel(id: &str) -> Result<(), String> {
     }
 
     task.cancel.store(true, Ordering::Relaxed);
+
+    /* A queued task has not started, and telling the viewer it is still 排队中
+       after they cancelled it would be a lie: mark it now, and let the task
+       itself do nothing when its slot comes round. */
+    if DownloadState::from_code(task.state.load(Ordering::Relaxed)) == DownloadState::Queued {
+        set_state(&task, DownloadState::Cancelled);
+    }
     Ok(())
 }
 
@@ -296,11 +430,16 @@ pub async fn remove(app: &AppHandle, id: &str) -> Result<(), String> {
         }
     }
 
-    let root = directory(app);
-    let entry = read_sidecars(&root)
-        .await
-        .into_iter()
-        .find(|item| item.id == id);
+    let mut entry = None;
+    for root in roots(app) {
+        entry = read_sidecars(&root)
+            .await
+            .into_iter()
+            .find(|item| item.id == id);
+        if entry.is_some() {
+            break;
+        }
+    }
 
     if let Some(entry) = entry {
         remove_files(Path::new(&entry.path)).await;
@@ -314,6 +453,9 @@ pub async fn remove(app: &AppHandle, id: &str) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 async fn run(task: &Arc<Task>, root: &Path) -> Result<PathBuf, String> {
+    /* A task cancelled while it was still waiting for a slot must not start:
+       it takes its turn, sees the flag and leaves without touching the disk. */
+    task.cancel_check()?;
     set_state(task, DownloadState::Downloading);
 
     tokio::fs::create_dir_all(root)

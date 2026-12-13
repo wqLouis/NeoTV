@@ -344,14 +344,15 @@
 					播放设置
 				</button>
 				{#if onDownload}
+					<!-- One chip, one question: which episodes. The tick only says the
+					     episode on screen is already queued. -->
 					<button type="button" class={pill} onclick={onDownload}>
 						{#if downloadStarted}
 							<Check size={14} weight="bold" class="text-accent" aria-hidden="true" />
-							已加入下载
 						{:else}
 							<DownloadSimple size={14} weight="bold" aria-hidden="true" />
-							下载本集
 						{/if}
+						下载
 					</button>
 				{/if}
 
@@ -447,9 +448,9 @@
 			{/if}
 
 			<!--
-				One control, not three. 选集 and 下载本集 both live inside the
-				settings sheet (it already lists 线路 and 选集), so a row of chips
-				here would only repeat the same panel three times.
+				One control, not three. 选集 and 下载 both live inside the settings
+				sheet (it already lists 线路 and 选集), so a row of chips here would
+				only repeat the same panel three times.
 			-->
 			<div class="pointer-events-auto ml-auto flex items-center gap-2">
 				<button

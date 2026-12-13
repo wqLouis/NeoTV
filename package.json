@@ -1,7 +1,7 @@
 {
 	"name": "neotv",
 	"private": true,
-	"version": "0.2.4",
+	"version": "0.2.5",
 	"type": "module",
 	"scripts": {
 		"dev": "node --no-deprecation node_modules/vite/bin/vite.js dev",
@@ -45,6 +45,7 @@
 	},
 	"dependencies": {
 		"@tauri-apps/api": "^2.13.0",
+		"@tauri-apps/plugin-dialog": "^2.9.0",
 		"@tauri-apps/plugin-os": "^2.4.0",
 		"hls.js": "^1.7.5"
 	},

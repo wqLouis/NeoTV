@@ -3,7 +3,15 @@
 	import { SvelteMap } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { Play, Heart, FilmSlate, Copy, SquaresFour, ArrowClockwise } from 'phosphor-svelte';
+	import {
+		Play,
+		Heart,
+		FilmSlate,
+		Copy,
+		DownloadSimple,
+		SquaresFour,
+		ArrowClockwise
+	} from 'phosphor-svelte';
 	import CachedImage from '#lib/components/CachedImage.svelte';
 	import { searchSubjects, type DoubanSubject } from '#lib/api/douban';
 	import { settingsStore } from '#lib/stores/settings.svelte';
@@ -24,6 +32,7 @@
 	} from '#lib/mods/anime/AnimeSourcesOverlay.svelte';
 	import { animeRulesStore } from '#lib/mods/anime/rules.svelte';
 	import type { MenuItem } from '#lib/ui/menu-types';
+	import { downloadSubjectFromMenu } from '#lib/utils/download-actions';
 	import { toast } from 'svelte-sonner';
 
 	type Kind = 'movie' | 'tv' | 'anime';
@@ -258,6 +267,12 @@
 		const favourited = favouritesStore.has(subject.id, 'douban');
 		return [
 			{ id: 'sources', label: '查看片源', icon: Play, onSelect: () => openSubject(subject) },
+			{
+				id: 'download',
+				label: '下载',
+				icon: DownloadSimple,
+				onSelect: () => void downloadSubjectFromMenu(subject)
+			},
 			{
 				id: 'favourite',
 				label: favourited ? '取消收藏' : '加入收藏',

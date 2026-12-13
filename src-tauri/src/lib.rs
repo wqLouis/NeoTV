@@ -40,6 +40,7 @@ pub fn run() {
         .plugin(logger())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_os::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init());
 
     // The Android probe's headless WebView. Registered only where it exists; on
@@ -93,6 +94,7 @@ pub fn run() {
             commands::download_cancel,
             commands::download_remove,
             commands::download_directory,
+            commands::download_set_directory,
         ))
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;

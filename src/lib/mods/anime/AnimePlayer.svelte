@@ -6,6 +6,7 @@
 	import { isTauri } from '@tauri-apps/api/core';
 	import VideoPlayer from '#lib/components/VideoPlayer.svelte';
 	import { downloadErrorMessage } from '#lib/api/downloads';
+	import EpisodeDownloadPicker from '#lib/components/EpisodeDownloadPicker.svelte';
 	import { downloadsStore } from '#lib/stores/downloads.svelte';
 	import { historyStore } from '#lib/stores/history.svelte';
 	import { settingsStore } from '#lib/stores/settings.svelte';
@@ -76,9 +77,7 @@
 	 * the action otherwise, and a browser preview never calls the command.
 	 */
 	const downloadTitle = $derived(subjectTitle ?? title);
-	const canDownload = $derived(
-		isTauri() && status === 'ready' && media?.kind === 'hls' && Boolean(media?.url)
-	);
+	const canDownload = $derived(isTauri());
 	const downloadCurrent = $derived(
 		downloadsStore.find({
 			title: downloadTitle,
@@ -86,17 +85,39 @@
 			episode: episodeName
 		})
 	);
-	let downloadBusy = $state(false);
 
-	async function downloadEpisode() {
-		/* Already queued, running or on disk: the chip is a way to the list, not
-		   a second copy of the same episode. */
-		if (downloadCurrent) {
-			goto(route('/downloads'));
+	/* A 番剧 is watched in runs too, so the chip asks which episodes. Each one is
+	   resolved through the same rule the player uses, one at a time: the static
+	   pass only — a probe is 25s per episode, which is not something a batch of
+	   twelve should be asked to sit through. */
+	let downloadOpen = $state(false);
+	let downloadBusy = $state(false);
+	const pickableEpisodes = $derived(
+		(road?.urls ?? []).map((_, index) => {
+			const label = road ? episodeLabel(road.identifiers, index) : `第 ${index + 1} 集`;
+			return {
+				label,
+				existing: Boolean(
+					downloadsStore.find({ title: downloadTitle, source: ruleName, episode: label })
+				)
+			};
+		})
+	);
+	/** The picker's footer says what the batch is doing while it resolves. */
+	let downloadProgress = $state('');
+
+	function openDownload() {
+		if ((road?.urls.length ?? 0) <= 1) {
+			if (media?.kind === 'hls' && media.url) void downloadCurrentEpisode();
+			else downloadOpen = true;
 			return;
 		}
-		if (downloadBusy || !canDownload || !media) return;
-		downloadBusy = true;
+		downloadOpen = true;
+	}
+
+	/** The episode already on screen needs no resolve: its media is in hand. */
+	async function downloadCurrentEpisode() {
+		if (!media || media.kind !== 'hls') return;
 		try {
 			await downloadsStore.start({
 				url: media.url,
@@ -113,9 +134,59 @@
 		} catch (cause) {
 			console.error('[AnimePlayer] download_start failed:', cause);
 			toast.error('无法开始下载', { description: downloadErrorMessage(cause) });
+		}
+	}
+
+	async function queueEpisodes(indices: number[]) {
+		const current = roads[activeRoad];
+		if (!current || downloadBusy) return;
+		downloadBusy = true;
+		let queued = 0;
+		let failed = 0;
+		try {
+			for (const [position, index] of indices.entries()) {
+				const pageUrl = current.urls[index];
+				const label = episodeLabel(current.identifiers, index);
+				downloadProgress = `正在解析 ${position + 1}/${indices.length} · ${label}`;
+				if (!pageUrl) {
+					failed += 1;
+					continue;
+				}
+				try {
+					const resolution = await animeApi.media(ruleId, pageUrl);
+					if (resolution.kind !== 'hls' || !resolution.url) {
+						failed += 1;
+						continue;
+					}
+					await downloadsStore.start({
+						url: resolution.url,
+						title: downloadTitle,
+						source: ruleName,
+						cover: subjectCover,
+						episode: label,
+						headers: resolution.headers
+					});
+					queued += 1;
+				} catch (cause) {
+					console.warn('[AnimePlayer] episode download skipped:', cause);
+					failed += 1;
+				}
+			}
 		} finally {
 			downloadBusy = false;
+			downloadProgress = '';
 		}
+
+		if (queued === 0) {
+			toast.error('无法开始下载', {
+				description: '这些集需要先播放一次才能嗅探到地址，或换一条线路。'
+			});
+			return;
+		}
+		toast.success(queued > 1 ? `已加入 ${queued} 集下载` : '已加入下载', {
+			description: failed > 0 ? `${failed} 集需要先播放一次才能取得地址` : downloadTitle,
+			action: { label: '查看', onClick: () => goto(route('/downloads')) }
+		});
 	}
 
 	/* 播放设置 lists the roads as 线路, so a failed episode is one tap from
@@ -326,7 +397,16 @@
 		availableSources={lineOptions}
 		currentSourceIndex={activeRoad}
 		onSourceChange={handleSourceChange}
-		onDownload={canDownload ? downloadEpisode : undefined}
+		onDownload={canDownload ? openDownload : undefined}
 		downloadStarted={Boolean(downloadCurrent)}
+	/>
+
+	<EpisodeDownloadPicker
+		bind:open={downloadOpen}
+		title={downloadTitle}
+		summary={road ? `${road.name} · 共 ${road.urls.length} 集` : ''}
+		episodes={pickableEpisodes}
+		busyText={downloadProgress || '正在加入下载…'}
+		onconfirm={queueEpisodes}
 	/>
 </div>

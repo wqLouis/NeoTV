@@ -65,6 +65,17 @@ platform exposes them, and the row hides itself otherwise
   wallpaper rather than a foreign app. Material You is adopted on first launch
   and can be switched off for good (the choice persists; a reset restores the
   default).
+
+  Material's own neutrals are nearly grey — the wallpaper lives in the
+  _containers_ — so a literal M3 reading of `surface` in light mode looked like
+  the app's own palette with a coloured accent: switch it on, see nothing. The
+  window still comes off `surfaceContainerHigh` and the cards off
+  `surfaceContainerLowest`, but the **chrome** (toolbar, tab bar, rails, menus,
+  the source sheet) is mixed with the scheme's `secondaryContainer`, and hairlines
+  and hover fills pull the ink toward `primary`. A blue wallpaper therefore
+  reads blue in the frosted capsules and the pressed states, in light mode as
+  clearly as in dark.
+
 - **macOS, Windows, GNOME — accent only.** The OS highlight colour
   (`AppleHighlightColor`, `AccentColorMenu`, `gsettings … accent-color`) maps
   onto `--accent`, `--accent-strong`, `--accent-soft`, `--accent-label`,
@@ -136,8 +147,14 @@ display density. iOS and every other platform keep using `env()`.
 All of them are divided by `--ui-scale`, because `zoom` on the root scales the
 chrome but not `env()` or an inline px value.
 
-The toolbar starts below `--safe-top`, so the top-right settings button is never
-under the status bar or a cutout. Its scroll-edge veil does not: it runs from
+The toolbar starts below `--safe-top`, and so does the **desktop shell**: 设置 →
+桌面布局 on a tablet turns the sidebar on, and the sidebar is the one surface that
+is a window panel rather than a floating capsule, so it takes `--safe-top` /
+`--safe-bottom` into its own margin and `--safe-left` / `--corner-safe` into its
+first gutter. Without that the traffic-light strip — and the 设置 row at the
+bottom — sat under the system bars. Bars stay visible; immersive mode is still
+the player's alone. The top-right settings button is likewise never under the
+status bar or a cutout. Its scroll-edge veil does not: it runs from
 the physical top of the window, across the status bar and the cutout, and only
 dissolves under the toolbar. Anchored to the toolbar it started with a hard line
 right below the status bar — sharp content above, frosted below — which read as
@@ -259,8 +276,12 @@ the search capsule and the circular buttons share one baseline.
   `主演 …`. Right-click menu (`ui/Menu`).
 - Side rail (`+layout.svelte`, compact touch) — actions (搜索, 设置) and
   destinations (首页, 浏览, 片库) as two vertical glass capsules, 44px circles,
-  selection pill sliding with `translateY` and spring easing. Labels stay in
-  `aria-label`; the icons carry the meaning.
+  selection pill sliding with `translateY` and spring easing: the plate is the
+  thing that moves, so changing destination is one gesture rather than two
+  colour swaps. The icon fills and takes the accent on top of it. Labels stay in
+  `aria-label`; the icons carry the meaning. The toolbar carries **no centred
+  title capsule** — it repeated the one word the rail or sidebar is already
+  showing, and it sat in the middle of the search field's own row.
 - Toasts (`ui/sonner`) — rendered `unstyled`: sonner keeps the stacking, the
   enter/exit and the swipe, the app draws the box. One surface with two widths:
   a 24rem card on a desktop, a snackbar across the gutters on a phone, sitting
@@ -323,6 +344,29 @@ the search capsule and the circular buttons share one baseline.
   and the 最快 badge only appear once a measured order exists. A group without
   artwork gets a `bg-fill-2` tile with a 4px `FilmSlate` at label-4, never a
   blank 40×60 box.
+- Downloads — one folder, four ways in. `components/DownloadsList` is the 下载
+  tab of 片库; 设置 → 下载 shows the folder and hands the platform's picker to
+  `download_set_directory` (a folder that later disappears falls back to the
+  default instead of failing every download, and finished files stay where they
+  were written — the list reads both). A line row carries a 下载 glyph beside
+  its play pill (its own button, not a nested one: on touch both need 44px) and
+  opens the same picker for that line — a film starts at once, a series asks.
+  右键 → 下载 on a poster resolves the title through the viewer's own sources and
+  downloads the first line that answers with a playlist.
+  **A series is downloaded in runs, not one episode at a time.** 下载 in the
+  player opens `components/EpisodeDownloadPicker`: a capped sheet of episodes
+  with a real checkbox each, 全选, and a footer that says what the button will do
+  (`下载 12 集`, then `已选 12 集`). Episodes already queued or on disk are marked
+  已在列表 and cannot be picked twice, and a film — one episode — skips the
+  question entirely. 番剧 uses the same sheet; each chosen episode is resolved
+  through its rule first and the footer reports `正在解析 3/12`, with the static
+  pass only (a probe is 25s per episode, which a batch of twelve must not ask
+  for). Rust runs two downloads at a time and keeps the rest `queued`, so a
+  whole season can be handed over in one tap without opening a hundred sockets.
+  On Android a `dataSync` foreground service (`DownloadService.kt`, raised over
+  the `NeoTVAndroid` bridge while anything is running) keeps the process alive
+  when the app is not on screen; the ongoing notification is the price of that
+  guarantee, and the service is lowered when the last file lands.
 - `mods/anime/AnimeSourcesOverlay` — the same shell and the same two-pane
   grammar for 番剧: poster pane with Bangumi score/tags/首播/简介, list pane where
   each **rule** is one section (name, hit count, elapsed, per-rule inline error)
@@ -505,8 +549,16 @@ Three durations, one curve family: `--dur-1` 90ms (press, menu), `--dur-2`
   `prefers-reduced-motion`, where the state change itself carries the meaning.
 - Source sheets animate their own height (240ms) when skeletons turn into
   results, so loading never snaps the card.
+- Disclosures open where they stand: 其他相似结果 and the phone's 简介 slide their
+  own height (300ms, `slide`), and a 简介 paragraph grows from six lines to its
+  measured `scrollHeight` instead of snapping to full height
+  (`ui/ExpandableText`). The 展开 affordance only exists when the copy is
+  actually clipped, measured from the rendered box rather than guessed from a
+  character count.
 - Only `transform`, `scale`, `translate`, `opacity` and colour are animated;
-  never `width`, `height` or `top`.
+  never `width`, `height` or `top`. One exception, because it is the gesture
+  itself: a disclosure opens its own `height`/`max-height` (其他相似结果, 简介,
+  the phone's copy block) — 300ms, expo-out, measured, never a guessed ceiling.
 - `prefers-reduced-motion: reduce` removes every transition and animation.
 
 The page bottom carries the same idea at full strength: a 96px `--bg` fade under
@@ -514,16 +566,27 @@ the last row, tall enough to sit behind the tab bar, so a cut-off shelf reads as
 "more below" instead of a clipped image.
 
 Scroll edges: content keeps moving behind the chrome, so the boundary is a
-5px masked blur plus a 40% scrim that dissolves over 72px, opaque across the
-status bar and the cutout so the veil starts at the physical top of the window
-(no shear line under the bars). Nothing is fully hidden — a card passing under
-the toolbar is frosted, not erased. The lean profile keeps the scrim and drops
-the blur.
-Scrollbars are themed on both engines (`scrollbar-width: thin` +
-`::-webkit-scrollbar`): 11px rail, transparent track, 5px rounded thumb in
-`--scrollbar`, brighter on hover. The gutter is only reserved for fine pointers;
-touch platforms use overlay scrollbars, so reserving a rail there would make the
-page's right gutter wider than its left one.
+5px masked blur plus a scrim gradient that dissolves over 72px, opaque across
+the status bar and the cutout so the veil starts at the physical top of the
+window (no shear line under the bars). Nothing is fully hidden — a card passing
+under the toolbar is frosted, not erased. The lean profile drops the blur and
+**strengthens the veil in exchange**, because the blur was doing half the work:
+it reaches 92px down and stays solid for the first 12px under the status bar, so
+scrolled content never grazes the toolbar. A blur-free veil at the full
+profile's 40% left the top of the page legible through the toolbar — the one
+place where "frosted, not erased" turns into "text over text".
+Scrollbars are **off by default**. Every scroller inside the shell is a pane
+with its own edge fade, so a system bar is either duplicate feedback or — the
+case that made this a rule — a stripe that flashes for a frame while a snapshot,
+a zoom step or an expanding disclosure momentarily overflows its pane. The
+document itself never scrolls (`html, body { overflow: hidden }`), the shell is
+a fixed-height box, and `* { scrollbar-width: none }` keeps the engine from
+drawing one. A scroller that genuinely earns a bar opts in with
+`.scrollbar-visible`, which is the page scroller (`#main-content`) on a fine
+pointer only: there the bar answers "how far into this list am I", and
+`scrollbar-gutter: stable` keeps a tab switch from shifting the content
+sideways. On touch the fades and the 回到顶部 button do that job, and a bar would
+only widen the right gutter.
 
 ## States
 

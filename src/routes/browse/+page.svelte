@@ -10,6 +10,7 @@
 		Play,
 		Heart,
 		Copy,
+		DownloadSimple,
 		FunnelSimple,
 		X,
 		PushPin
@@ -30,6 +31,7 @@
 	import { toast } from 'svelte-sonner';
 	import { enableLightDismissFallback, hideDialog, showDialog } from '#lib/utils/dialog';
 	import type { MenuItem } from '#lib/ui/menu-types';
+	import { downloadSubjectFromMenu } from '#lib/utils/download-actions';
 
 	type Kind = 'movie' | 'tv' | 'anime';
 	type Sort = 'T' | 'R' | 'S';
@@ -575,6 +577,12 @@
 	function menuFor(subject: DoubanSubject): MenuItem[] {
 		return [
 			{ id: 'sources', label: '查看片源', icon: Play, onSelect: () => openSubject(subject) },
+			{
+				id: 'download',
+				label: '下载',
+				icon: DownloadSimple,
+				onSelect: () => void downloadSubjectFromMenu(subject)
+			},
 			{
 				id: 'favourite',
 				label: favouritesStore.has(subject.id, 'douban') ? '取消收藏' : '加入收藏',

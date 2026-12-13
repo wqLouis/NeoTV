@@ -51,6 +51,7 @@
 	import { toast } from 'svelte-sonner';
 	import CachedImage from '#lib/components/CachedImage.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
+	import ExpandableText from '#lib/ui/ExpandableText.svelte';
 	import Spinner from '#lib/ui/Spinner.svelte';
 	import { scrollEdge } from '#lib/actions/scroll-edge';
 	import { favouritesStore } from '#lib/stores/favourites.svelte';
@@ -111,7 +112,6 @@
 	let sheetBody = $state<HTMLDivElement | null>(null);
 	let sourcePaneEl = $state<HTMLDivElement | null>(null);
 	let sourceFade = $state({ start: false, end: false });
-	let summaryOpen = $state(false);
 
 	let outcomes = $state<RuleSearchOutcome[]>([]);
 	let searching = $state(false);
@@ -305,7 +305,6 @@
 		roadIndex = 0;
 		roadsLoading = false;
 		roadError = null;
-		summaryOpen = false;
 		expanded.clear();
 		roadToken += 1;
 		/* A sheet that is reopening starts at the poster, not mid-page. */
@@ -648,22 +647,7 @@
 							{#if summary}
 								<section class="mt-4">
 									<h3 class="mb-1.5 text-caption font-medium text-label-3">简介</h3>
-									<p
-										class="text-caption leading-relaxed whitespace-pre-line text-label-2 {summaryOpen
-											? ''
-											: 'line-clamp-6'}"
-									>
-										{summary}
-									</p>
-									{#if !summaryOpen && summary.length > 140}
-										<button
-											type="button"
-											onclick={() => (summaryOpen = true)}
-											class="press mt-1 text-caption font-medium text-accent-text pointer-coarse:inline-flex pointer-coarse:h-11 pointer-coarse:items-center"
-										>
-											展开
-										</button>
-									{/if}
+									<ExpandableText text={summary} />
 								</section>
 							{/if}
 

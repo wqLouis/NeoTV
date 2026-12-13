@@ -262,15 +262,6 @@
 		}
 	] as const;
 
-	const titles: Record<string, string> = {
-		'/': '首页',
-		'/browse': '浏览',
-		'/search': '搜索',
-		'/library': '片库',
-		'/settings': '设置'
-	};
-
-	const pageTitle = $derived(titles[page.url.pathname] ?? 'NeoTV');
 	const compactFound = $derived(
 		compactTabs.findIndex((tab) =>
 			tab.path === '/' ? page.url.pathname === '/' : page.url.pathname.startsWith(tab.path)
@@ -457,16 +448,6 @@
 		);
 	}
 
-	/* Optional platform palette: re-derive when the wallpaper scheme, the OS
-	   highlight colour or the theme changes. */
-	$effect(() => {
-		void themeStore.resolved;
-		void settingsStore.followSystemAccent;
-		void systemPaletteStore.full;
-		void systemPaletteStore.accent;
-		systemPaletteStore.apply();
-	});
-
 	/* Status/navigation bar icons follow the app theme, which can override the
 	   system setting; the host only knows the OS preference. */
 	$effect(() => {
@@ -518,7 +499,10 @@
 			style="width: {sidebar && sidebarOpen ? '14.5rem' : '0rem'}; margin-inline-end: {sidebar &&
 			sidebarOpen
 				? '0rem'
-				: '-0.5rem'}; opacity: {sidebar && sidebarOpen ? 1 : 0};"
+				: '-0.5rem'}; margin-top: calc(0.5rem + var(--safe-top)); margin-bottom: calc(0.5rem + var(--safe-bottom)); margin-left: max(0.5rem, var(--safe-left), var(--corner-safe)); opacity: {sidebar &&
+			sidebarOpen
+				? 1
+				: 0};"
 			aria-label="主导航"
 			aria-hidden={!sidebar || !sidebarOpen}
 			inert={!sidebar || !sidebarOpen}
@@ -715,16 +699,6 @@
 					</div>
 				</div>
 
-				<span class="pointer-events-none absolute left-1/2 hidden -translate-x-1/2 md:block">
-					<span
-						class="glass inline-flex h-7 items-center rounded-full px-3 text-[13px] font-semibold text-label transition-opacity duration-(--dur-2) {scrolled
-							? 'opacity-100'
-							: 'opacity-0'}"
-					>
-						{pageTitle}
-					</span>
-				</span>
-
 				<div class="ml-auto flex items-center gap-1.5">
 					<SearchField
 						class="w-[190px] {rail ? 'hidden' : 'hidden md:flex'}"
@@ -757,7 +731,7 @@
 					scrolled = el.scrollTop > 2;
 					moreBelow = el.scrollTop + el.clientHeight < el.scrollHeight - 24;
 				}}
-				class="h-full overflow-y-auto overscroll-contain"
+				class="scrollbar-visible h-full overflow-y-auto overscroll-contain"
 			>
 				<div
 					bind:this={contentEl}

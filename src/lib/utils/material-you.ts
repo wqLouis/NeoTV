@@ -256,6 +256,23 @@ export function materialTokens(roles: MaterialRoles, mode: ThemeMode): Record<st
 	const onSurface = role('onSurface');
 	const primary = role('primary');
 
+	/*
+	 * Material's own neutrals are almost grey — the wallpaper lives in the
+	 * *containers* (`primaryContainer`, `secondaryContainer`), not in `surface`.
+	 * A straight M3 translation therefore looks like a white app with a coloured
+	 * accent, which is not what “from the wallpaper” means to someone who just
+	 * turned it on. So the ladder keeps its tones and the *chrome* is mixed with
+	 * the scheme's own secondary container: the tab bar, toolbar, menus and
+	 * fills carry the wallpaper's hue while the window stays a quiet grey and
+	 * the cards stay white.
+	 */
+	const chromeBase = dark ? role('surfaceContainer') : role('surfaceContainerLow');
+	const chrome = mix(chromeBase, role('secondaryContainer'), dark ? 0.18 : 0.42);
+	const chromeHigh = dark ? role('surfaceContainerHigh') : role('surfaceContainerLowest');
+	/* Ink pulled a little towards the wallpaper, so hairlines and hover fills
+	   belong to the palette instead of sitting on top of it. */
+	const ink = mix(onSurface, primary, dark ? 0.35 : 0.45);
+
 	/* Light: grey window, white cards. Dark: dark window, each step lifted. */
 	const window = dark ? surface : role('surfaceContainerHigh');
 	const card = dark ? role('surfaceContainer') : role('surfaceContainerLowest');
@@ -263,18 +280,15 @@ export function materialTokens(roles: MaterialRoles, mode: ThemeMode): Record<st
 	return {
 		'--bg': window,
 		'--bg-translucent': alpha(window, dark ? 0.78 : 0.8),
-		'--sidebar': dark ? role('surfaceContainerLow') : card,
+		'--sidebar': role('surfaceContainerLow'),
 		'--bg-elev': card,
-		'--bg-elev-2': dark ? role('surfaceContainerHigh') : role('surfaceContainerLow'),
+		'--bg-elev-2': dark ? role('surfaceContainerHigh') : role('surfaceContainer'),
 		'--bg-elev-3': role('surfaceContainerHighest'),
-		'--bg-scrim': alpha(window, 0.4),
-		/* Floating surfaces: one step above the cards in both modes. */
-		'--menu-bg': alpha(dark ? role('surfaceContainerHigh') : card, 0.94),
-		'--glass': alpha(
-			dark ? role('surfaceContainer') : role('surfaceContainerLow'),
-			dark ? 0.74 : 0.76
-		),
-		'--glass-strong': alpha(dark ? role('surfaceContainerHigh') : card, dark ? 0.88 : 0.9),
+		'--bg-scrim': alpha(window, dark ? 0.4 : 0.5),
+		/* Floating surfaces: one step above the cards, tinted like the chrome. */
+		'--menu-bg': alpha(mix(chromeHigh, role('secondaryContainer'), dark ? 0.16 : 0.3), 0.94),
+		'--glass': alpha(chrome, dark ? 0.74 : 0.8),
+		'--glass-strong': alpha(mix(chromeHigh, chrome, dark ? 0.5 : 0.55), dark ? 0.88 : 0.9),
 		'--glass-line': alpha(onSurface, dark ? 0.1 : 0.08),
 		'--seg-thumb': dark ? alpha(onSurface, 0.22) : card,
 
@@ -284,13 +298,13 @@ export function materialTokens(roles: MaterialRoles, mode: ThemeMode): Record<st
 		'--label-3': alpha(onSurface, dark ? 0.55 : 0.66),
 		'--label-4': alpha(onSurface, dark ? 0.2 : 0.22),
 
-		'--sep': alpha(onSurface, 0.09),
-		'--sep-strong': alpha(onSurface, 0.16),
-		'--fill': alpha(onSurface, dark ? 0.07 : 0.1),
-		'--fill-2': alpha(onSurface, dark ? 0.11 : 0.16),
-		'--fill-3': alpha(onSurface, dark ? 0.18 : 0.24),
-		'--scrollbar': alpha(onSurface, dark ? 0.2 : 0.22),
-		'--scrollbar-hover': alpha(onSurface, dark ? 0.34 : 0.38),
+		'--sep': alpha(ink, dark ? 0.09 : 0.1),
+		'--sep-strong': alpha(ink, 0.16),
+		'--fill': alpha(ink, dark ? 0.07 : 0.1),
+		'--fill-2': alpha(ink, dark ? 0.11 : 0.16),
+		'--fill-3': alpha(ink, dark ? 0.18 : 0.24),
+		'--scrollbar': alpha(ink, dark ? 0.2 : 0.22),
+		'--scrollbar-hover': alpha(ink, dark ? 0.34 : 0.38),
 
 		/* Failure keeps being red, just the wallpaper's red. */
 		'--bad': role('error'),

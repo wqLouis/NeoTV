@@ -5,6 +5,7 @@
 	import { search } from '#lib/api/search';
 	import { fetchSubjectAbstract, type DoubanAbstract, type DoubanSubject } from '#lib/api/douban';
 	import { settingsStore } from '#lib/stores/settings.svelte';
+	import { downloadsStore } from '#lib/stores/downloads.svelte';
 	import { favouritesStore } from '#lib/stores/favourites.svelte';
 	import {
 		getAllSpeedCache,
@@ -22,11 +23,18 @@
 	import { Heart } from 'phosphor-svelte';
 	import { FilmSlate } from 'phosphor-svelte';
 	import { CaretDown } from 'phosphor-svelte';
+	import { DownloadSimple } from 'phosphor-svelte';
 	import { WarningCircle } from 'phosphor-svelte';
 	import { toast } from 'svelte-sonner';
 	import { enableLightDismissFallback, hideDialog, showDialog } from '#lib/utils/dialog';
 	import { MORPH, morph } from '#lib/utils/morph';
+	import { slide } from 'svelte/transition';
 	import { scrollEdge } from '#lib/actions/scroll-edge';
+	import { disclosure } from '#lib/utils/motion';
+	import ExpandableText from '#lib/ui/ExpandableText.svelte';
+	import { downloadEpisodes, resolveEpisodes, type Episode } from '#lib/utils/download-title';
+	import EpisodeDownloadPicker from '#lib/components/EpisodeDownloadPicker.svelte';
+	import { downloadErrorMessage } from '#lib/api/downloads';
 
 	interface AvailableSource {
 		source_code: string;
@@ -62,7 +70,6 @@
 	let selectedDescription = $state('');
 	/* Douban's abstract endpoint fills the metadata the list APIs omit. */
 	let abstract = $state<DoubanAbstract | null>(null);
-	let descriptionOpen = $state(false);
 	/* The phone's one disclosure over 导演/主演/简介/短评. */
 	let copyOpen = $state(false);
 	/* The fuzzy tail of a title search starts folded. */
@@ -290,7 +297,6 @@
 		failed = false;
 		groupedResults = [];
 		selectedDescription = '';
-		descriptionOpen = false;
 		foldOpen = false;
 		requested = settingsStore.selectedApis.length + settingsStore.customApis.length;
 
@@ -332,6 +338,88 @@
 		} finally {
 			loading = false;
 		}
+	}
+
+	/* One line at a time: the detail request is visible work, and two presses
+	   on the same row would resolve the same playlist twice. */
+	let downloadCode = $state<string | null>(null);
+	/* Offline copies are a native-only affordance; the browser preview has no
+	   filesystem to write to. */
+	const canDownload = isTauri();
+
+	/* The picker, once a line has answered with more than one episode. */
+	let pickerOpen = $state(false);
+	let pickerEpisodes = $state<{ label: string; existing?: boolean }[]>([]);
+	let pickerTitle = $state('');
+	let pickerSummary = $state('');
+	let pickerGroup = $state<SearchGroup | null>(null);
+	let pickerLine = $state<Episode[]>([]);
+
+	/**
+	 * Offline copy of the line under the pointer. A film has one episode and
+	 * starts at once; a series opens the picker, because the episodes are what
+	 * the viewer actually chooses between.
+	 */
+	async function downloadGroup(group: SearchGroup) {
+		const best = group.sources[0];
+		if (!best || downloadCode) return;
+		downloadCode = best.result.source_code;
+		try {
+			const episodes = await resolveEpisodes(best.result);
+			if (episodes.length === 0) {
+				toast.error('这条线路没有可以直接下载的播放列表');
+				return;
+			}
+			if (episodes.length === 1) {
+				await queueLine(group, episodes, [0]);
+				return;
+			}
+			await downloadsStore.ensureLoaded();
+			pickerGroup = group;
+			pickerLine = episodes;
+			pickerTitle = group.name;
+			pickerSummary = `${best.result.source_name} · 共 ${episodes.length} 集`;
+			pickerEpisodes = episodes.map((episode) => ({
+				label: episode.episode,
+				existing: Boolean(
+					downloadsStore.find({
+						title: group.name,
+						source: best.result.source_code,
+						episode: episode.episode
+					})
+				)
+			}));
+			pickerOpen = true;
+		} catch (cause) {
+			console.error('[Sources] download failed:', cause);
+			toast.error('无法下载这条线路', { description: downloadErrorMessage(cause) });
+		} finally {
+			downloadCode = null;
+		}
+	}
+
+	async function queueLine(group: SearchGroup, episodes: Episode[], indices: number[]) {
+		const best = group.sources[0];
+		if (!best) return;
+		const result = await downloadEpisodes({
+			title: group.name,
+			cover: group.cover || best.result.vod_pic,
+			source: best.result,
+			episodes,
+			indices
+		});
+		if (result.queued === 0 && result.existing === 0) {
+			toast.error('无法开始下载', { description: '这些集没有可下载的播放列表。' });
+			return;
+		}
+		const started = result.queued + result.existing;
+		toast.success(result.queued > 1 ? `已加入 ${result.queued} 集下载` : '已加入下载', {
+			description:
+				result.failed > 0
+					? `${group.name} · ${result.failed} 集没有可下载的播放列表`
+					: `${group.name} · ${started} 集`,
+			action: { label: '查看', onClick: () => void goto(resolve('/library?tab=downloads')) }
+		});
 	}
 
 	function handlePlay(group: SearchGroup) {
@@ -650,7 +738,7 @@
 												/>
 											</button>
 											{#if foldExpanded}
-												<ul class="mt-1.5 space-y-1.5">
+												<ul class="mt-1.5 space-y-1.5" transition:slide={disclosure()}>
 													{#each otherGroups as group (group.id)}
 														{@render sourceRow(group, false)}
 													{/each}
@@ -698,7 +786,7 @@
 								/>
 							</button>
 							{#if copyOpen}
-								<div class="px-3 pt-2 pb-3">
+								<div class="px-3 pt-2 pb-3" transition:slide={disclosure()}>
 									{@render longformCopy()}
 								</div>
 							{/if}
@@ -709,6 +797,16 @@
 		</div>
 	{/if}
 </dialog>
+
+<EpisodeDownloadPicker
+	bind:open={pickerOpen}
+	title={pickerTitle}
+	summary={pickerSummary}
+	episodes={pickerEpisodes}
+	onconfirm={async (indices) => {
+		if (pickerGroup) await queueLine(pickerGroup, pickerLine, indices);
+	}}
+/>
 
 <!--
 	The long-form copy, shared by the desktop pane and the phone disclosure, so the
@@ -725,22 +823,7 @@
 	{#if selectedDescription}
 		<section class="mt-4">
 			<h3 class="mb-1.5 text-caption font-medium text-label-3">简介</h3>
-			<p
-				class="text-caption leading-relaxed whitespace-pre-line text-label-2 {descriptionOpen
-					? ''
-					: 'line-clamp-6'}"
-			>
-				{selectedDescription}
-			</p>
-			{#if !descriptionOpen && selectedDescription.length > 180}
-				<button
-					type="button"
-					onclick={() => (descriptionOpen = true)}
-					class="press mt-1 text-caption font-medium text-accent-text max-md:inline-flex max-md:min-h-11 max-md:items-center"
-				>
-					展开
-				</button>
-			{/if}
+			<ExpandableText text={selectedDescription} />
 		</section>
 	{/if}
 
@@ -767,51 +850,58 @@
 				? 'bg-fill/70'
 				: ''}"
 		>
-			<button
-				type="button"
-				onclick={() => handlePlay(group)}
-				class="flex w-full items-center gap-3 p-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent"
-				aria-label={`用 ${best.result.source_name} 播放 ${group.name}`}
-			>
-				<div class="aspect-2/3 w-10 shrink-0 overflow-hidden rounded-[6px] bg-fill-2">
-					{#if group.cover || best.result.vod_pic}
-						<CachedImage
-							src={group.cover || best.result.vod_pic}
-							alt=""
-							class="size-full object-cover"
-							referer="https://movie.douban.com/"
-						/>
-					{:else}
-						<div class="grid size-full place-items-center text-label-4">
-							<FilmSlate class="size-4" aria-hidden="true" />
-						</div>
-					{/if}
-				</div>
-
-				<div class="min-w-0 flex-1">
-					<p class="truncate text-subhead font-medium text-label">
-						{group.name}
-					</p>
-					<div class="mt-0.5 flex min-w-0 items-center gap-2 text-[10px] text-label-3">
-						{#if group.year}
-							<span class="tnum shrink-0">{group.year}</span>
+			<div class="flex items-center">
+				<button
+					type="button"
+					onclick={() => handlePlay(group)}
+					class="flex min-w-0 flex-1 items-center gap-3 p-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent"
+					aria-label={`用 ${best.result.source_name} 播放 ${group.name}`}
+				>
+					<div class="aspect-2/3 w-10 shrink-0 overflow-hidden rounded-[6px] bg-fill-2">
+						{#if group.cover || best.result.vod_pic}
+							<CachedImage
+								src={group.cover || best.result.vod_pic}
+								alt=""
+								class="size-full object-cover"
+								referer="https://movie.douban.com/"
+							/>
+						{:else}
+							<div class="grid size-full place-items-center text-label-4">
+								<FilmSlate class="size-4" aria-hidden="true" />
+							</div>
 						{/if}
-						{#if emphasized}
-							<span
-								class="shrink-0 rounded-[3px] bg-accent-soft px-1 text-[10px] font-semibold text-accent-text"
-							>
-								最快
-							</span>
-						{/if}
-						<span class="truncate">{best.result.source_name}</span>
-						<span class="shrink-0" aria-hidden="true">·</span>
-						<span class="tnum shrink-0 whitespace-nowrap">
-							{group.sources.length} 条线路
-						</span>
 					</div>
-				</div>
 
-				<div class="flex shrink-0 items-center gap-3">
+					<div class="min-w-0 flex-1">
+						<p class="truncate text-subhead font-medium text-label">
+							{group.name}
+						</p>
+						<div class="mt-0.5 flex min-w-0 items-center gap-2 text-[10px] text-label-3">
+							{#if group.year}
+								<span class="tnum shrink-0">{group.year}</span>
+							{/if}
+							{#if emphasized}
+								<span
+									class="shrink-0 rounded-[3px] bg-accent-soft px-1 text-[10px] font-semibold text-accent-text"
+								>
+									最快
+								</span>
+							{/if}
+							<span class="truncate">{best.result.source_name}</span>
+							<span class="shrink-0" aria-hidden="true">·</span>
+							<span class="tnum shrink-0 whitespace-nowrap">
+								{group.sources.length} 条线路
+							</span>
+						</div>
+					</div>
+				</button>
+
+				<!--
+				The transport lives outside the row's link-like button: a download is a
+				second action on the same line, not a nested button, and on touch both
+				need their own 44px target.
+			-->
+				<div class="flex shrink-0 items-center gap-2 pr-2.5 sm:gap-3">
 					<div class="hidden items-end gap-[2px] sm:flex" aria-hidden="true">
 						{#each [1, 2, 3, 4] as bar (bar)}
 							<span
@@ -831,13 +921,36 @@
 					<span class="tnum hidden w-14 text-right text-caption text-label-2 sm:block">
 						{formatSpeed(best.speedMs)}
 					</span>
-					<span
+					{#if canDownload}
+						<button
+							type="button"
+							onclick={() => void downloadGroup(group)}
+							disabled={downloadCode !== null}
+							aria-label={`下载 ${group.name} · ${best.result.source_name}`}
+							title="下载这条线路"
+							class="press tap grid size-8 place-items-center rounded-full text-label-3 transition-colors hover:bg-fill-2 hover:text-label disabled:opacity-40 max-md:size-11"
+						>
+							{#if downloadCode === best.result.source_code}
+								<span
+									class="size-3.5 animate-spin rounded-full border-[1.5px] border-label-4 border-t-label-2"
+									aria-hidden="true"
+								></span>
+							{:else}
+								<DownloadSimple class="size-4" aria-hidden="true" />
+							{/if}
+						</button>
+					{/if}
+					<button
+						type="button"
+						onclick={() => handlePlay(group)}
 						class="press grid size-8 place-items-center rounded-full bg-label text-bg transition-opacity max-md:size-11"
+						aria-hidden="true"
+						tabindex="-1"
 					>
 						<Play class="size-3.5 fill-current" aria-hidden="true" />
-					</span>
+					</button>
 				</div>
-			</button>
+			</div>
 
 			{#if group.sources.length > 1}
 				<div class="flex flex-wrap gap-1 px-3 pb-2.5 pl-[4.4rem]">
