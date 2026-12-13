@@ -3,7 +3,17 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { ArrowUp, Compass, Play, Heart, Copy, FunnelSimple, X, PushPin } from 'phosphor-svelte';
+	import {
+		ArrowClockwise,
+		ArrowUp,
+		Compass,
+		Play,
+		Heart,
+		Copy,
+		FunnelSimple,
+		X,
+		PushPin
+	} from 'phosphor-svelte';
 	import { searchDouban, searchSubjects, type DoubanSubject } from '#lib/api/douban';
 	import { DOUBAN_CHART_GENRE_IDS } from '#lib/api/constants';
 	import { BANGUMI_SORTS, BANGUMI_TAG_CHOICES, type BangumiSort } from '#lib/api/bangumi';
@@ -106,6 +116,10 @@
 	let loading = $state(true);
 	let loadingMore = $state(false);
 	let failed = $state(false);
+	/* A manual refresh: the button spins, the rows stay until new ones land. */
+	let refreshing = $state(false);
+	/* Bumped on refresh, so the 番剧 grid (which pages itself) reloads its first page. */
+	let animeRefresh = $state(0);
 	let selected = $state<DoubanSubject | null>(null);
 	let overlayOpen = $state(false);
 
@@ -315,12 +329,16 @@
 		else hideDialog(dialog);
 	});
 
-	async function load(reset: boolean) {
+	/** Resolves true when fresh rows landed, false when the request failed or was
+	 *  superseded — the refresh button reports the difference, so it cannot claim
+	 *  success for a request that never arrived. */
+	async function load(reset: boolean, refresh = false): Promise<boolean> {
 		/* The anime segment runs on Kazumi rules, not the Douban directory. */
-		if (kind === 'anime') return;
+		if (kind === 'anime') return false;
 		const current = ++token;
 		if (reset) {
-			loading = true;
+			/* A refresh keeps the rows on screen: no skeleton, no empty state. */
+			loading = !refresh;
 			failed = false;
 		} else {
 			loadingMore = true;
@@ -336,7 +354,8 @@
 							tag: genre || '热门',
 							sort: sortToSubjectSort[sort],
 							page_limit: PAGE_SIZE,
-							page_start: start
+							page_start: start,
+							refresh
 						})
 					: await searchDouban({
 							sort,
@@ -344,9 +363,10 @@
 							genres: genre || undefined,
 							countries: country || undefined,
 							type: kind,
-							start
+							start,
+							refresh
 						});
-			if (current !== token) return;
+			if (current !== token) return false;
 			offset = reset ? next.length : offset + next.length;
 			const seen = new Set(reset ? [] : items.map((item) => item.id));
 			const fresh = next.filter((item) => item.cover && !seen.has(item.id));
@@ -354,14 +374,42 @@
 			failed = reset && fresh.length === 0;
 			/* Douban pages are fixed size: an empty page means the end. */
 			hasMore = next.length > 0 && fresh.length > 0;
+			return !failed;
 		} catch (error) {
 			console.error('[Browse] Failed to load subjects:', error);
-			if (current === token && reset) failed = true;
+			if (current !== token) return false;
+			if (refresh) {
+				/* Keep what is on screen: a failed refresh is not an empty catalogue. */
+				if (items.length > 0) toast.error('刷新失败，仍显示已有内容');
+				else failed = true;
+			} else if (reset) {
+				failed = true;
+			}
+			return false;
 		} finally {
 			if (current === token) {
 				loading = false;
 				loadingMore = false;
 			}
+		}
+	}
+
+	/**
+	 * The header's 刷新: re-request the first page and drop the stale cache entry.
+	 * 番剧 asks its own grid, because that grid pages itself; the callback keeps
+	 * the button honest while the request is in the air.
+	 */
+	async function refresh() {
+		if (refreshing) return;
+		if (kind === 'anime') {
+			animeRefresh += 1;
+			return;
+		}
+		refreshing = true;
+		try {
+			if (await load(true, true)) toast.success('已刷新');
+		} finally {
+			refreshing = false;
 		}
 	}
 
@@ -567,13 +615,30 @@
 						: '翻阅 Bangumi 番剧'}
 			</p>
 		</div>
-		<SegmentedControl
-			class="shrink-0"
-			options={typeOptions}
-			value={kind}
-			onchange={(value) => apply({ kind: value })}
-			label="内容类型"
-		/>
+		<div class="flex shrink-0 items-center gap-2">
+			<SegmentedControl
+				options={typeOptions}
+				value={kind}
+				onchange={(value) => apply({ kind: value })}
+				label="内容类型"
+			/>
+			<button
+				type="button"
+				aria-label="刷新"
+				title="刷新"
+				aria-busy={refreshing}
+				disabled={refreshing}
+				onclick={() => void refresh()}
+				class="press glass grid size-9 shrink-0 place-items-center rounded-full text-label-2 transition-colors hover:text-label disabled:opacity-45 pointer-coarse:size-11"
+			>
+				<ArrowClockwise
+					size={16}
+					weight="bold"
+					class="pointer-coarse:size-[18px] {refreshing ? 'animate-spin' : ''}"
+					aria-hidden="true"
+				/>
+			</button>
+		</div>
 	</header>
 
 	<!-- One row for every kind: sort, the wide-screen selects, pin, then the compact 筛选 sheet. -->
@@ -706,7 +771,15 @@
 	{/if}
 
 	{#if kind === 'anime'}
-		<AnimeDiscover sort={animeSort} {tag} {score} {year} onReset={resetFilters} />
+		<AnimeDiscover
+			sort={animeSort}
+			{tag}
+			{score}
+			{year}
+			onReset={resetFilters}
+			refreshToken={animeRefresh}
+			onBusy={(busy) => (refreshing = busy)}
+		/>
 	{:else if failed}
 		<EmptyState
 			icon={Compass}

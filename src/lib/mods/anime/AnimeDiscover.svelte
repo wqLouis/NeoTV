@@ -31,13 +31,19 @@
 		tag = '',
 		score = '',
 		year = '',
-		onReset
+		onReset,
+		refreshToken = 0,
+		onBusy
 	}: {
 		sort?: BangumiSort;
 		tag?: string;
 		score?: string;
 		year?: string;
 		onReset: () => void;
+		/** Bumped by the page's 刷新 button; a change reloads the first page. */
+		refreshToken?: number;
+		/** Reports a manual refresh in flight, so the button can spin. */
+		onBusy?: (busy: boolean) => void;
 	} = $props();
 
 	/* Rows per request, and how far below the view a page starts loading. */
@@ -58,6 +64,9 @@
 	let activeKey = '';
 	/* Pages in a row that contributed nothing after filtering. */
 	let dryPages = 0;
+	/* A manual refresh is in flight: owned here so a superseded one cannot leave
+	   the header button spinning. */
+	let refreshRunning = false;
 
 	let atEnd = $state(false);
 	let sentinel = $state<HTMLDivElement | null>(null);
@@ -86,14 +95,24 @@
 		return [sort, tag, score, year].join('|');
 	}
 
-	async function load(reset: boolean) {
+	async function load(reset: boolean, refresh = false) {
 		const token = ++loadToken;
 		if (reset) {
+			/* A newer query cancels the refresh it interrupted. */
+			if (refreshRunning) {
+				refreshRunning = false;
+				onBusy?.(false);
+			}
+			if (refresh) {
+				refreshRunning = true;
+				onBusy?.(true);
+			}
 			activeKey = stateKey();
 			loading = true;
 			failed = false;
 			moreFailed = false;
-			items = [];
+			/* A refresh keeps the posters up until new ones land. */
+			if (!refresh) items = [];
 			offset = 0;
 			hasMore = true;
 			dryPages = 0;
@@ -118,15 +137,18 @@
 			 */
 			const useTrending = !hasFilters && sort !== 'rank';
 			const page = useTrending
-				? await getTrending({ limit: PAGE_SIZE, offset: start })
-				: await searchSubjects({
-						sort: requestSort,
-						tag: tag || undefined,
-						scoreMin: score ? Number(score) : undefined,
-						year: year ? Number(year) : undefined,
-						limit: PAGE_SIZE,
-						offset: start
-					});
+				? await getTrending({ limit: PAGE_SIZE, offset: start }, { refresh })
+				: await searchSubjects(
+						{
+							sort: requestSort,
+							tag: tag || undefined,
+							scoreMin: score ? Number(score) : undefined,
+							year: year ? Number(year) : undefined,
+							limit: PAGE_SIZE,
+							offset: start
+						},
+						{ refresh }
+					);
 
 			if (token !== loadToken) return;
 
@@ -137,25 +159,48 @@
 					: page;
 
 			offset = start + next.length;
+			const usable = next.filter((item) => item.cover);
 			const seen = new Set(items.map((item) => item.id));
-			const fresh = next.filter((item) => item.cover && !seen.has(item.id));
+			/* A refresh replaces the page outright; paging appends what is new. */
+			const fresh = reset ? usable : usable.filter((item) => !seen.has(item.id));
 			items = reset ? fresh : [...items, ...fresh];
 
 			dryPages = fresh.length > 0 ? 0 : dryPages + 1;
 			hasMore = next.length > 0 && dryPages < DRY_PAGE_LIMIT;
+			if (refresh) toast.success('已刷新');
 		} catch (error) {
 			console.error('[AnimeDiscover] Failed to load Bangumi subjects:', error);
 			if (token !== loadToken) return;
-			if (reset) failed = true;
+			if (refresh && items.length > 0) toast.error('番剧刷新失败，仍显示已有内容');
+			else if (reset) failed = true;
 			else moreFailed = true;
 			hasMore = false;
 		} finally {
 			if (token === loadToken) {
 				loading = false;
 				loadingMore = false;
+				if (refreshRunning) {
+					refreshRunning = false;
+					onBusy?.(false);
+				}
 			}
 		}
 	}
+
+	/* The page's 刷新 button: reload the first page, cache read skipped in Rust. */
+	let lastRefresh: number | undefined;
+	$effect(() => {
+		const asked = refreshToken;
+		untrack(() => {
+			if (lastRefresh === undefined) {
+				lastRefresh = asked;
+				return;
+			}
+			if (asked === lastRefresh) return;
+			lastRefresh = asked;
+			void load(true, true);
+		});
+	});
 
 	/* A prop change is a filter change: load if the query is actually new. */
 	let started = false;

@@ -108,7 +108,7 @@
 	/>
 {:else if loading}
 	<div
-		class="grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7"
+		class="grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-4"
 		aria-busy="true"
 		aria-label="正在搜索番剧"
 	>
@@ -149,9 +149,7 @@
 	</p>
 
 	<!-- The browse 番剧 grid's rhythm: three across a phone, one more per breakpoint. -->
-	<div
-		class="grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7"
-	>
+	<div class="grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-4">
 		{#each items as subject (subject.id)}
 			<PosterCard
 				title={subject.title}

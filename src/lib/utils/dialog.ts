@@ -12,15 +12,35 @@ function prefersReducedMotion() {
 	return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
+/**
+ * A dialog that already fills the screen (the phone shape of the source panel
+ * and the rule dialogs) has no room to scale into, so it takes the sheet path
+ * and slides in from the bottom edge.
+ */
+function isFullBleed(dialog: HTMLDialogElement) {
+	const rect = dialog.getBoundingClientRect();
+	if (rect.width < window.innerWidth * 0.9) return false;
+	return rect.height >= window.innerHeight * 0.9;
+}
+
 function entryKeyframe(dialog: HTMLDialogElement) {
-	if (dialog.dataset.sheet === 'trailing') return { opacity: 0, transform: 'translateX(20%)' };
-	if (dialog.dataset.sheet === 'bottom') return { opacity: 0.5, transform: 'translateY(100%)' };
+	/*
+	 * Sheets slide, they do not fade. A sheet is opaque and covers most of the
+	 * screen, so animating its opacity shows the page through it — the grid and
+	 * its text ghost past underneath while it travels, which reads as a flicker
+	 * on a phone. The scrim carries the fade; the sheet only moves.
+	 */
+	if (dialog.dataset.sheet === 'trailing') return { opacity: 1, transform: 'translateX(100%)' };
+	if (dialog.dataset.sheet === 'bottom' || isFullBleed(dialog)) {
+		return { opacity: 1, transform: 'translateY(100%)' };
+	}
 	return { opacity: 0, transform: 'translateY(10px) scale(0.98)' };
 }
 
 /** Sheets travel further, so they need a little longer to settle. */
 function entryDuration(dialog: HTMLDialogElement) {
-	return dialog.dataset.sheet === 'bottom' ? 420 : 320;
+	if (dialog.dataset.sheet === 'bottom' || isFullBleed(dialog)) return 420;
+	return 320;
 }
 
 /**
@@ -57,16 +77,14 @@ export function hideDialog(dialog: HTMLDialogElement) {
 		dialog.close();
 		return;
 	}
-	const sheet = dialog.querySelector<HTMLElement>(':scope > :not(.dialog-scrim)') ?? dialog;
 	const scrim = dialog.querySelector<HTMLElement>(':scope > .dialog-scrim');
 	dialog.dataset.closing = 'true';
-	if (scrim) {
-		scrim.animate([{ opacity: 1 }, { opacity: 0 }], {
-			duration: 170,
-			easing: EXIT,
-			fill: 'forwards'
-		});
-	}
+	scrim?.animate([{ opacity: 1 }, { opacity: 0 }], {
+		duration: 170,
+		easing: EXIT,
+		fill: 'forwards'
+	});
+	const sheet = dialog.querySelector<HTMLElement>(':scope > :not(.dialog-scrim)') ?? dialog;
 	const animation = sheet.animate([{ opacity: 1, transform: 'none' }, entryKeyframe(dialog)], {
 		duration: 170,
 		easing: EXIT,
