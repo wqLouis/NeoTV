@@ -12,14 +12,12 @@
 		value = $bindable(),
 		onchange,
 		class: className = '',
-		size = 'md',
 		label
 	}: {
 		options: Option[];
 		value: T;
 		onchange?: (value: T) => void;
 		class?: string;
-		size?: 'sm' | 'md';
 		label?: string;
 	} = $props();
 
@@ -37,15 +35,16 @@
 	}
 
 	/*
+	 * One height for every tab group in the app. A `size` prop let two of these
+	 * sit in the same settings group at 34 and 38px, which reads as a mistake
+	 * rather than a hierarchy — a segmented control is one control.
+	 *
 	 * The pill keeps its size; the touch target grows around it. A 44 px pill is
 	 * thick enough to read as a different control, and three of them in a row
 	 * looked like a slab on a phone — the halo gives the thumb the target
 	 * without redrawing the control.
 	 */
-	const heights = {
-		sm: 'h-7 text-[11px]',
-		md: 'h-8 text-[12px]'
-	};
+	const height = 'h-7 text-[11px]';
 	const halo =
 		"pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2 pointer-coarse:after:rounded-full pointer-coarse:after:content-['']";
 </script>
@@ -67,9 +66,10 @@
 			role="tab"
 			aria-selected={option.value === value}
 			onclick={() => select(option.value)}
-			class="relative z-10 inline-flex min-w-0 flex-1 items-center justify-center gap-1 rounded-full px-3 font-medium whitespace-nowrap transition-colors duration-(--dur-2) {heights[
-				size
-			]} {halo} {option.value === value ? 'text-label' : 'text-label-2 hover:text-label'}"
+			class="relative z-10 inline-flex min-w-0 flex-1 items-center justify-center gap-1 rounded-full px-3 font-medium whitespace-nowrap transition-colors duration-(--dur-2) {height} {halo} {option.value ===
+			value
+				? 'text-label'
+				: 'text-label-2 hover:text-label'}"
 		>
 			{#if option.icon}
 				<option.icon size={12} aria-hidden="true" />

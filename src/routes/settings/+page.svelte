@@ -146,7 +146,6 @@
 					options={themeOptions}
 					value={themeStore.current}
 					onchange={(value) => themeStore.setTheme(value)}
-					size="sm"
 					label="主题"
 				/>
 			{/snippet}
@@ -272,7 +271,6 @@
 					]}
 					value={settingsStore.fit}
 					onchange={(value) => settingsStore.setFit(value)}
-					size="sm"
 					label="画面"
 				/>
 			{/snippet}

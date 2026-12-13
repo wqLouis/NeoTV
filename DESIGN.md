@@ -235,7 +235,12 @@ the search capsule and the circular buttons share one baseline.
 ## Components
 
 - `ui/Button` — glass secondary, amber primary, ghost, danger; no anchor variant.
-- `ui/SegmentedControl` — capsule tablist with a sliding raised thumb.
+- `ui/SegmentedControl` — capsule tablist with a sliding raised thumb, one
+  height everywhere: a 28px segment inside the 3px inset, 11px label, so it
+  lines up with the 28px chips and selects beside it. It used to take a `size`
+  prop, which let two of these sit in the same settings group at 34 and 38px —
+  a segmented control is one control. The 44px touch target is a halo, never a
+  taller pill.
 - `ui/SearchField` — one input for both places: 28px capsule in the toolbar,
   36px on a page. Magnifier 12px, 12.5–13px text, clear control appears only
   with a value, Escape clears then blurs, ⌘F focuses it from anywhere.
@@ -326,32 +331,39 @@ the search capsule and the circular buttons share one baseline.
 - Filter sheet — compact widths fold 类型/地区/评分 into one 筛选 button that
   opens a bottom sheet of 36px chips; the selected filters come back as
   removable chips above the grid. Desktop keeps the three selects.
-- `components/PlayerControls` — floating chrome over video in two states, one
-  control language: the `player-chrome` material (`.player-chrome` carries the
-  specular line, the hairline ring and float elevation over
-  `bg-[var(--player-chrome)]`, 72% black; the lean profile makes it solid),
-  36px chips on a mouse growing to 44px under `pointer: coarse` (the tablet is
-  the primary device), fully rounded pills for labelled actions (36/44 tall,
-  12.5px/600 label, 14px bold glyphs) and one amber play. While playing: the
-  back chip, a title/source pill centred on the window — not on the space left
-  over by two unequal button groups — the 选集 chip and 播放设置, plus one compact
-  transport panel capped at 46rem and centred, so a portrait tablet never gets
-  an 800px remote. The panel is timecodes + scrubber, then play, ±10s, mute,
-  volume, debug and fullscreen.
-  Pausing opens the curtain over a bottom and left gradient: the title at
-  display size with its source/episode line, the large amber play between ±10s
-  chips, the same timecode + scrubber row, then 选集 / 播放设置 pills with mute,
-  volume, debug and fullscreen trailing.
+- `components/PlayerControls` — chrome over video in two states, one control
+  language, and no plates: over a film every control is its own glyph or label
+  on a scrim, because a floating panel covers the picture it is meant to serve.
+  The material still exists (`--player-chrome`, used by the debug panel and the
+  slider's hover capsule), and the targets still behave: 36px on a mouse, 44px
+  under `pointer: coarse` — the tablet is the primary device — but growing the
+  target now costs nothing visually, since the box is invisible. Labels sit at
+  12.5px/600 with 14px bold Phosphor glyphs, and there is one amber play.
+  While playing: the back glyph, the title and its source/episode line centred on
+  the window — not on the space left over by two unequal button groups — the
+  播放设置 glyph, and **one** bar across the bottom edge, inset by the same
+  clearance as the curtain so the rail lands where it will land when the film
+  pauses. On a tablet or a desktop that bar is a single line: play, ±10s, the
+  rail (elapsed, scrubber, remaining), then mute, volume, debug and fullscreen —
+  the scrubber gets the whole width of the frame instead of a third of it,
+  because there is no longer a panel with a fixed measure to fit inside. The rail
+  drops to a line under the transport only when the window is too narrow to hold
+  a usable scrubber, which is a second row instead of a 60px slider.
+  Pausing opens the curtain over a gradient that starts below the middle of the
+  frame — a full-frame tint would dim the whole picture the moment it stops:
+  the title at display size with its source/episode line, the large amber play
+  between ±10s glyphs, the same rail, then 播放设置 (and 选集 / 下载本集 when the
+  caller offers them) with mute, volume, debug and fullscreen trailing.
 
   The two states are never swapped, and they are not two different controls
   either. Both layers stay mounted and everything cross-fades, but the play
   button and the scrubber are _the same_ control in two places, so they fly:
   when the state flips, each incoming copy is measured against the outgoing one
   and plays a FLIP (`translate` + `scale`) out of its old box — the amber play
-  grows 36 → 56px on its way from the panel corner to the transport cluster, the
-  rail slides and widens 712 → 746px — while the scrim fades in over 320ms, the
-  copy rises 14px 60ms behind it, and the rest of the compact chrome steps out by
-  10px. Resuming plays the same move backwards, and the chrome waits 90ms so the
+  grows 36 → 56px on its way from the bar's corner to the transport cluster, the
+  rail leaves the bar and widens to the width of the frame — while the scrim
+  fades in over 320ms, the copy rises 14px 60ms behind it, and the rest of the
+  compact chrome steps out by 10px. Resuming plays the same move backwards, and the chrome waits 90ms so the
   curtain is already lifting before the controls arrive. The back chip is not
   duplicated: it lives outside both layers, because a chip that sits in the same
   place in both states can only flicker if it is cross-faded. Both sides keep
@@ -456,12 +468,25 @@ Three durations, one curve family: `--dur-1` 90ms (press, menu), `--dur-2`
   (首页/浏览/搜索/片库/设置) use the WAAPI fade too: their panels differ in
   height, and a snapshot cross-fade reads as the old page stretching rather
   than a navigation.
-- Bottom sheets (`data-sheet="bottom"`) fly the full height of the panel in
-  420ms on the expo-out curve, so they read as a sheet arriving rather than a
-  card popping; desktop dialogs keep the 8px rise.
-- Dialogs animate with WAAPI, not CSS `allow-discrete`: the sheet fades and
-  rises 8px in 200ms on open, and the close runs 150ms _before_ `dialog.close()`
-  so WebKitGTK (no discrete `display` transitions) animates too.
+- Bottom sheets (`data-sheet="bottom"`) fly the height of the panel in 420ms on
+  the sheet curve, so they read as a sheet arriving rather than a card popping.
+  The attribute is only a hint: at `lg` most of those dialogs (rules shop, rules
+  manager, trace panel, filter sheet) become floating cards, and a card that
+  rises from the bottom edge travels a distance it does not live at — it reads as
+  overshooting its own position. So the motion asks the layout: a slide needs a
+  sheet that actually hangs off the bottom edge (or one that already fills the
+  screen); anything else pops in place with the 8px rise.
+- Dialogs animate with WAAPI, not CSS `allow-discrete`: the card fades and rises
+  8px plus 0.98 → 1 in 320ms on open, and the close runs 170ms _before_
+  `dialog.close()` so WebKitGTK (no discrete `display` transitions) animates
+  too. The scrim carries the fade in both directions, so the panel itself never
+  shows the page through it — 280ms on the ordinary curve, not the sheet curve:
+  a 220ms expo-out fade is 85% dark in the first four frames, which reads as the
+  screen simply going black the moment the dialog opens.
+- `prefers-reduced-motion` keeps the wash and drops the travel: the backdrop
+  still fades (180ms) and the panel is simply there. An OS that asks for less
+  motion is asking for less _movement_ — a scrim that snaps to full black is not
+  the calm version of the same thing, it is a flicker.
 - Seeking answers with one glyph, not a sentence. A double tap (or double click)
   on a half of the film darkens that half under a soft elliptical veil and puts
   a 76px circle on it: double chevrons for the direction, the number of seconds

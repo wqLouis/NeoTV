@@ -195,7 +195,6 @@
 				</h3>
 				<SegmentedControl
 					label="播放速度"
-					size="sm"
 					class="w-full [&_button]:px-1"
 					options={speeds}
 					value={String(playbackRate)}
@@ -207,7 +206,6 @@
 				<h3 id="player-fit-title" class="mb-2 text-[11px] font-semibold text-label-3">画面</h3>
 				<SegmentedControl
 					label="画面"
-					size="sm"
 					class="w-full"
 					options={FIT_OPTIONS}
 					value={settingsStore.fit}

@@ -175,18 +175,18 @@
 	});
 
 	/*
-	 * One chrome language for every control over the film: the same player
-	 * material, the same 36px chip on a mouse and 44px under a finger, the same
-	 * fully rounded pills with a 12.5px/600 label and bold Phosphor glyphs.
+	 * Over the film the chrome is light: a scrim carries everything and each
+	 * control is only itself — a glyph, a label, one amber play. Plates were
+	 * covering the picture, so nothing floats in a box any more; the target is
+	 * still 36px on a mouse and 44px under a finger, which costs nothing now that
+	 * the target is invisible.
 	 */
 	const chrome = 'player-chrome bg-[var(--player-chrome)]';
 	const icon = 'size-4 pointer-coarse:size-[18px]';
 	const chip =
-		'press pointer-events-auto grid size-9 place-items-center rounded-full text-white/85 transition-colors hover:bg-white/14 hover:text-white pointer-coarse:size-11 ' +
-		chrome;
+		'press pointer-events-auto grid size-9 place-items-center rounded-full text-white/80 drop-shadow-[0_1px_4px_rgba(0,0,0,0.55)] transition-colors hover:bg-white/14 hover:text-white pointer-coarse:size-11';
 	const pill =
-		'press pointer-events-auto inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-semibold text-white/90 transition-colors hover:bg-white/14 hover:text-white pointer-coarse:h-11 pointer-coarse:px-4 ' +
-		chrome;
+		'press pointer-events-auto inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-semibold text-white/85 transition-colors hover:bg-white/14 hover:text-white pointer-coarse:h-11 pointer-coarse:px-4';
 	const playButton =
 		'press pointer-events-auto grid size-9 place-items-center rounded-full bg-accent text-accent-label shadow-float transition-[filter] hover:brightness-105 pointer-coarse:size-11';
 	const surfaceButton =
@@ -233,12 +233,13 @@
 		aria-hidden={!curtainShown}
 		inert={!curtainShown}
 	>
+		<!--
+			The curtain darkens the lower half only. A full-frame tint would dim the
+			whole picture the moment the film stops, which is a lot to pay for a
+			title and a scrubber.
+		-->
 		<div
-			class="absolute inset-0 bg-linear-to-t from-black/92 via-black/42 to-transparent"
-			aria-hidden="true"
-		></div>
-		<div
-			class="absolute inset-0 bg-linear-to-r from-black/60 via-black/15 to-transparent"
+			class="absolute inset-x-0 bottom-0 h-[72%] bg-linear-to-t from-black/92 via-black/48 to-transparent"
 			aria-hidden="true"
 		></div>
 		<div
@@ -410,29 +411,37 @@
 		</div>
 	</div>
 
-	<!-- Playing chrome: floating capsules, not a full-width bar. Cross-faded
-	     with the curtain above, never swapped. -->
+	<!-- Playing chrome: a scrim and its controls, no plates. Cross-faded with
+	     the curtain above, never swapped. -->
 	<div
 		class="chrome-layer absolute inset-0"
 		data-shown={!curtainShown}
 		aria-hidden={curtainShown}
 		inert={curtainShown}
 	>
+		<div class="chrome-scrim chrome-scrim-top" aria-hidden="true"></div>
+		<div class="chrome-scrim chrome-scrim-bottom" aria-hidden="true"></div>
+
 		<header
-			class="chrome-top edge-x edge-top pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start gap-2"
+			class="chrome-top edge-x edge-top pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center gap-2"
 		>
 			<!--
-				The title pill is centred on the window, not on the space left over
-				by two unequal button groups, and it never eats a play/pause tap.
+				The title is centred on the window, not on the space left over by two
+				unequal button groups, and it never eats a play/pause tap. It reads on
+				the scrim alone, so it no longer needs a pill of its own.
 			-->
 			{#if title && hudVisible}
 				<div
-					class="{chrome} pointer-events-none absolute inset-x-0 top-[max(0.75rem,var(--safe-top),var(--corner-safe))] mx-auto flex h-9 w-fit max-w-[min(26rem,calc(100%_-_14rem))] items-center gap-2 rounded-full px-4 pointer-coarse:h-11"
+					class="pointer-events-none absolute inset-x-0 top-[max(0.75rem,var(--safe-top),var(--corner-safe))] mx-auto flex w-fit max-w-[min(30rem,calc(100%_-_13rem))] items-center gap-2"
 				>
-					<p class="min-w-0 truncate text-[12.5px] font-semibold text-white">{title}</p>
+					<p class="text-shadow-hero min-w-0 truncate text-[12.5px] font-semibold text-white">
+						{title}
+					</p>
 					{#if metaLine}
-						<span class="size-1 shrink-0 rounded-full bg-white/30" aria-hidden="true"></span>
-						<p class="min-w-0 truncate text-[11.5px] text-white/72">{metaLine}</p>
+						<span class="size-1 shrink-0 rounded-full bg-white/35" aria-hidden="true"></span>
+						<p class="text-shadow-hero min-w-0 truncate text-[11.5px] text-white/62">
+							{metaLine}
+						</p>
 					{/if}
 				</div>
 			{/if}
@@ -455,17 +464,62 @@
 			</div>
 		</header>
 
-		<!-- Compact transport panel: timecodes, scrubber, transport. -->
+		<!--
+			One bar. On a tablet or a desktop every control is on that line: play,
+			±10, the rail, then sound and fullscreen. The rail drops to its own line
+			only when the window is too narrow to hold it, because a 60px scrubber is
+			worse than a second row.
+		-->
 		<div class="chrome-bottom edge-x edge-bottom pointer-events-none absolute inset-x-0 bottom-0">
 			<div
-				class="{chrome} pointer-events-auto mx-auto w-full max-w-[46rem] rounded-[16px] px-3 pt-3 pb-2"
+				class="pointer-events-auto flex w-full flex-wrap items-center gap-x-2 gap-y-2 sm:gap-x-2.5"
 			>
+				<button
+					type="button"
+					class={playButton}
+					style:view-transition-name={compactPlayName}
+					bind:this={playCompact}
+					aria-label={playing ? '暂停' : '播放'}
+					onclick={onTogglePlay}
+				>
+					{#if playing}
+						<Pause size={17} weight="fill" aria-hidden="true" />
+					{:else}
+						<Play size={17} weight="fill" class="ml-0.5" aria-hidden="true" />
+					{/if}
+				</button>
+
+				<button
+					type="button"
+					class={chip}
+					aria-label="快退 10 秒"
+					title="快退 10 秒（←）"
+					onclick={() => onSeekRelative?.(-10)}
+				>
+					<span class="flex flex-col items-center gap-0.5">
+						<ArrowCounterClockwise class={icon} weight="bold" aria-hidden="true" />
+						<span class="tnum text-[8px] leading-none font-bold">10</span>
+					</span>
+				</button>
+				<button
+					type="button"
+					class={chip}
+					aria-label="快进 10 秒"
+					title="快进 10 秒（→）"
+					onclick={() => onSeekRelative?.(10)}
+				>
+					<span class="flex flex-col items-center gap-0.5">
+						<ArrowClockwise class={icon} weight="bold" aria-hidden="true" />
+						<span class="tnum text-[8px] leading-none font-bold">10</span>
+					</span>
+				</button>
+
 				<div
-					class="flex items-center gap-3"
+					class="order-last flex basis-full items-center gap-2 sm:order-none sm:min-w-0 sm:flex-1 sm:basis-0"
 					style:view-transition-name={compactRailName}
 					bind:this={railCompact}
 				>
-					<span class="tnum w-12 shrink-0 text-[11px] font-medium text-white/72">
+					<span class="text-shadow-hero tnum w-12 shrink-0 text-[11px] font-medium text-white/80">
 						{formatDuration(shownTime)}
 					</span>
 					<PlayerSlider
@@ -479,112 +533,68 @@
 						onCommit={onSeek}
 						class="min-w-0 flex-1"
 					/>
-					<span class="tnum w-12 shrink-0 text-right text-[11px] font-medium text-white/72">
+					<span
+						class="text-shadow-hero tnum w-12 shrink-0 text-right text-[11px] font-medium text-white/80"
+					>
 						{duration > 0 ? `-${formatDuration(remaining)}` : '--:--'}
 					</span>
 				</div>
 
-				<div class="mt-1 flex items-center gap-1.5">
+				<div class="ml-auto flex items-center gap-1.5 sm:ml-0">
 					<button
 						type="button"
-						class={playButton}
-						style:view-transition-name={compactPlayName}
-						bind:this={playCompact}
-						aria-label={playing ? '暂停' : '播放'}
-						onclick={onTogglePlay}
+						class={chip}
+						aria-label={muted ? '取消静音' : '静音'}
+						onclick={onToggleMute}
 					>
-						{#if playing}
-							<Pause size={17} weight="fill" aria-hidden="true" />
+						{#if muted || volume === 0}
+							<SpeakerSlash class={icon} weight="bold" aria-hidden="true" />
 						{:else}
-							<Play size={17} weight="fill" class="ml-0.5" aria-hidden="true" />
+							<SpeakerHigh class={icon} weight="bold" aria-hidden="true" />
 						{/if}
 					</button>
-
-					<button
-						type="button"
-						class={chip}
-						aria-label="快退 10 秒"
-						title="快退 10 秒（←）"
-						onclick={() => onSeekRelative?.(-10)}
-					>
-						<span class="flex flex-col items-center gap-0.5">
-							<ArrowCounterClockwise class={icon} weight="bold" aria-hidden="true" />
-							<span class="tnum text-[8px] leading-none font-bold">10</span>
-						</span>
-					</button>
-					<button
-						type="button"
-						class={chip}
-						aria-label="快进 10 秒"
-						title="快进 10 秒（→）"
-						onclick={() => onSeekRelative?.(10)}
-					>
-						<span class="flex flex-col items-center gap-0.5">
-							<ArrowClockwise class={icon} weight="bold" aria-hidden="true" />
-							<span class="tnum text-[8px] leading-none font-bold">10</span>
-						</span>
-					</button>
-
-					<div class="ml-1.5 flex items-center gap-1.5">
+					<div class="hidden w-20 shrink-0 sm:block">
+						<PlayerSlider
+							value={muted ? 0 : volume}
+							max={1}
+							label="音量"
+							variant="volume"
+							keyStep={0.05}
+							keyStepShift={0.1}
+							onInput={onVolumeChange}
+							onCommit={onVolumeChange}
+							class="w-full"
+						/>
+					</div>
+					{#if onToggleDebug}
+						<button
+							type="button"
+							class="{chip} {showDebug ? 'bg-white/16 text-white' : 'hidden sm:grid'}"
+							aria-label="播放器调试信息"
+							aria-pressed={showDebug}
+							onclick={onToggleDebug}
+						>
+							<Bug class={icon} weight="bold" aria-hidden="true" />
+						</button>
+					{/if}
+					{#if showFullscreenButton}
 						<button
 							type="button"
 							class={chip}
-							aria-label={muted ? '取消静音' : '静音'}
-							onclick={onToggleMute}
+							aria-label={fullscreen ? '退出全屏' : '全屏'}
+							onclick={onToggleFullscreen}
 						>
-							{#if muted || volume === 0}
-								<SpeakerSlash class={icon} weight="bold" aria-hidden="true" />
+							{#if fullscreen}
+								<ArrowsInSimple class={icon} weight="bold" aria-hidden="true" />
 							{:else}
-								<SpeakerHigh class={icon} weight="bold" aria-hidden="true" />
+								<ArrowsOutSimple class={icon} weight="bold" aria-hidden="true" />
 							{/if}
 						</button>
-						<div class="hidden w-20 shrink-0 sm:block">
-							<PlayerSlider
-								value={muted ? 0 : volume}
-								max={1}
-								label="音量"
-								variant="volume"
-								keyStep={0.05}
-								keyStepShift={0.1}
-								onInput={onVolumeChange}
-								onCommit={onVolumeChange}
-								class="w-full"
-							/>
-						</div>
-					</div>
-
-					<div class="ml-auto flex items-center gap-1.5">
-						{#if onToggleDebug}
-							<button
-								type="button"
-								class="{chip} {showDebug ? 'bg-white/16 text-white' : 'hidden sm:grid'}"
-								aria-label="播放器调试信息"
-								aria-pressed={showDebug}
-								onclick={onToggleDebug}
-							>
-								<Bug class={icon} weight="bold" aria-hidden="true" />
-							</button>
-						{/if}
-						{#if showFullscreenButton}
-							<button
-								type="button"
-								class={chip}
-								aria-label={fullscreen ? '退出全屏' : '全屏'}
-								onclick={onToggleFullscreen}
-							>
-								{#if fullscreen}
-									<ArrowsInSimple class={icon} weight="bold" aria-hidden="true" />
-								{:else}
-									<ArrowsOutSimple class={icon} weight="bold" aria-hidden="true" />
-								{/if}
-							</button>
-						{/if}
-					</div>
+					{/if}
 				</div>
 			</div>
 		</div>
 	</div>
-
 	<!--
 		The back chip lives outside both layers: it is in the same place in both
 		states, so cross-fading it would only make it flicker.
@@ -687,9 +697,12 @@
 	 * corner radius keep reporting, and a corner arc cuts a control just as
 	 * surely in fullscreen as it does the tab bar.
 	 */
+	/* One inset for every layer over the film: the back glyph, the bar and the
+	   curtain copy share it, so the rail does not shift sideways when the film
+	   stops. */
 	.edge-x {
-		padding-left: max(0.75rem, var(--safe-left), var(--corner-safe));
-		padding-right: max(0.75rem, var(--safe-right), var(--corner-safe));
+		padding-left: max(clamp(1rem, 4.5vw, 3.5rem), var(--safe-left), var(--corner-safe));
+		padding-right: max(clamp(1rem, 4.5vw, 3.5rem), var(--safe-right), var(--corner-safe));
 	}
 
 	.edge-top {
@@ -748,6 +761,40 @@
 	.chrome-top,
 	.chrome-bottom {
 		transition: translate 320ms var(--ease-standard);
+	}
+
+	/*
+	 * The scrim is the only thing between the film and the controls. A plate used
+	 * to carry the contrast and it also hid the picture; a gradient to nothing
+	 * leaves the middle of the frame untouched.
+	 */
+	.chrome-scrim {
+		position: absolute;
+		inset-inline: 0;
+		pointer-events: none;
+	}
+
+	.chrome-scrim-top {
+		top: 0;
+		height: 8rem;
+		background: linear-gradient(
+			to bottom,
+			rgba(0, 0, 0, 0.74) 0%,
+			rgba(0, 0, 0, 0.3) 45%,
+			transparent 100%
+		);
+	}
+
+	.chrome-scrim-bottom {
+		bottom: 0;
+		height: 8rem;
+		background: linear-gradient(
+			to top,
+			rgba(0, 0, 0, 0.92) 0%,
+			rgba(0, 0, 0, 0.7) 34%,
+			rgba(0, 0, 0, 0.28) 72%,
+			transparent 100%
+		);
 	}
 
 	.chrome-layer[data-shown='false'] .chrome-top {

@@ -155,14 +155,7 @@
 					: '一次搜索，比对所有已启用的片源'}
 			</p>
 		</div>
-		<!-- 44px tabs on touch, the same lift the search field takes. -->
-		<SegmentedControl
-			class="pointer-coarse:[&>button]:h-11"
-			options={tabOptions}
-			value={tab}
-			onchange={setTab}
-			label="搜索范围"
-		/>
+		<SegmentedControl options={tabOptions} value={tab} onchange={setTab} label="搜索范围" />
 	</header>
 
 	<SearchField
