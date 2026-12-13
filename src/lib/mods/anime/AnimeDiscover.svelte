@@ -8,65 +8,43 @@
 	 * title. Nothing here touches the rule engine until a poster is opened, so
 	 * the tab shows real posters immediately — even before a rule is installed.
 	 *
-	 * State lives in the URL (`type=anime&sort=&tag=&score=&year=&q=`), written
-	 * with the same shallow replace the 豆瓣 grid uses, so a pinned query, a
-	 * shared link and back/forward all land on the same grid.
+	 * The browse page owns the filter row, the compact sheet and the URL; this
+	 * component is only the grid. It pages itself: the trending feed while no
+	 * filter is set, the search endpoint once one is.
 	 */
 	import { untrack } from 'svelte';
-	import { page } from '$app/state';
-	import { goto } from '$app/navigation';
-	import { resolve } from '$app/paths';
-	import { ArrowUp, Copy, FilmSlate, MagnifyingGlass, Play } from 'phosphor-svelte';
+	import { Copy, FilmSlate, MagnifyingGlass, Play } from 'phosphor-svelte';
 	import {
-		BANGUMI_SORTS,
-		BANGUMI_TAG_CHOICES,
 		getTrending,
 		searchSubjects,
 		type BangumiSort,
 		type BangumiSubject
 	} from '#lib/api/bangumi';
-	import Chip from '#lib/ui/Chip.svelte';
-	import Select from '#lib/ui/Select.svelte';
-	import SearchField from '#lib/ui/SearchField.svelte';
 	import PosterCard from '#lib/ui/PosterCard.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import AnimeSourcesOverlay, { type AnimePlayed } from './AnimeSourcesOverlay.svelte';
 	import type { MenuItem } from '#lib/ui/menu-types';
 	import { toast } from 'svelte-sonner';
 
+	let {
+		sort = 'heat',
+		tag = '',
+		score = '',
+		year = '',
+		onReset
+	}: {
+		sort?: BangumiSort;
+		tag?: string;
+		score?: string;
+		year?: string;
+		onReset: () => void;
+	} = $props();
+
 	/* Rows per request, and how far below the view a page starts loading. */
 	const PAGE_SIZE = 24;
 	const PRELOAD_DISTANCE = 900;
 	/* Two pages in a row with nothing usable ends the run instead of looping. */
 	const DRY_PAGE_LIMIT = 2;
-
-	const currentYear = new Date().getFullYear();
-
-	/* `全部` is the empty filter in every list. */
-	const tagOptions: { value: string; label: string }[] = BANGUMI_TAG_CHOICES.map((choice, index) =>
-		index === 0 ? { value: '', label: '全部标签' } : choice
-	);
-	const scoreOptions: { value: string; label: string }[] = [
-		{ value: '', label: '全部评分' },
-		{ value: '9', label: '9 分以上' },
-		{ value: '8', label: '8 分以上' },
-		{ value: '7', label: '7 分以上' }
-	];
-	const yearOptions: { value: string; label: string }[] = [
-		{ value: '', label: '全部年份' },
-		...Array.from({ length: 8 }, (_, index) => currentYear - index).map((year) => ({
-			value: String(year),
-			label: `${year} 年`
-		}))
-	];
-
-	let sort = $state<BangumiSort>('heat');
-	let tag = $state('');
-	let score = $state('');
-	let year = $state('');
-	/* `keyword` is what the field shows, `q` what the grid is filtered by. */
-	let keyword = $state('');
-	let q = $state('');
 
 	let items = $state<BangumiSubject[]>([]);
 	let loading = $state(true);
@@ -82,7 +60,6 @@
 	let dryPages = 0;
 
 	let atEnd = $state(false);
-	let showScrollTop = $state(false);
 	let sentinel = $state<HTMLDivElement | null>(null);
 	let gridEl = $state<HTMLDivElement | null>(null);
 	let columns = $state(3);
@@ -93,11 +70,11 @@
 
 	/*
 	 * Trending is the default view because it needs no query: the tab has to
-	 * show posters before anyone types. Any real filter — including a sort other
-	 * than 热度 — goes through the search endpoint, which understands them.
+	 * show posters before anyone filters. Any real filter — including a sort
+	 * other than 热度 — goes through the search endpoint, which understands them.
 	 */
-	const hasFilters = $derived(q !== '' || tag !== '' || score !== '' || year !== '');
-	/* Chips say "a filter is applied" (清除筛选, the empty state's copy). */
+	const hasFilters = $derived(tag !== '' || score !== '' || year !== '');
+	/* Chips say "a filter is applied" (the empty state's copy). */
 	const filtered = $derived(hasFilters || sort !== 'heat');
 
 	/* Fill the open cells of the current row, then one whole row. */
@@ -106,57 +83,7 @@
 	const empty = $derived(!loading && !failed && items.length === 0);
 
 	function stateKey(): string {
-		return [sort, tag, score, year, q].join('|');
-	}
-
-	function keyOf(next: {
-		sort: BangumiSort;
-		tag: string;
-		score: string;
-		year: string;
-		q: string;
-	}): string {
-		return [next.sort, next.tag, next.score, next.year, next.q].join('|');
-	}
-
-	function readUrl(search: string) {
-		const params = new URLSearchParams(search);
-		const rawSort = params.get('sort') ?? '';
-		const rawTag = params.get('tag') ?? '';
-		const rawScore = params.get('score') ?? '';
-		const rawYear = params.get('year') ?? '';
-		return {
-			sort: (BANGUMI_SORTS.some((entry) => entry.value === rawSort)
-				? rawSort
-				: 'heat') as BangumiSort,
-			tag: tagOptions.some((entry) => entry.value !== '' && entry.value === rawTag) ? rawTag : '',
-			score: scoreOptions.some((entry) => entry.value !== '' && entry.value === rawScore)
-				? rawScore
-				: '',
-			year: yearOptions.some((entry) => entry.value !== '' && entry.value === rawYear)
-				? rawYear
-				: '',
-			q: (params.get('q') ?? '').trim()
-		};
-	}
-
-	/** The filter state as a `/browse` query, so the URL is the only truth. */
-	const query = $derived(
-		[
-			'type=anime',
-			sort !== 'heat' ? `sort=${sort}` : '',
-			tag ? `tag=${encodeURIComponent(tag)}` : '',
-			score ? `score=${score}` : '',
-			year ? `year=${year}` : '',
-			q ? `q=${encodeURIComponent(q)}` : ''
-		]
-			.filter(Boolean)
-			.join('&')
-	);
-
-	/* Shallow replace: the URL stays shareable without a page navigation. */
-	function syncUrl() {
-		void goto(resolve(`/browse?${query}`), { shallow: true, replace: true });
+		return [sort, tag, score, year].join('|');
 	}
 
 	async function load(reset: boolean) {
@@ -186,14 +113,13 @@
 			const requestSort: BangumiSort = sort === 'date' ? 'heat' : sort;
 			/*
 			 * The feed is the current lineup, so it is the honest universe for an
-			 * unfiltered 热度 or 首播 grid. 排名 and every filter use the search
-			 * endpoint; 首播 then orders the page by air date below.
+			 * unfiltered 热度 grid. 排名 and every filter use the search endpoint;
+			 * 首播 then orders the page by air date below.
 			 */
 			const useTrending = !hasFilters && sort !== 'rank';
 			const page = useTrending
 				? await getTrending({ limit: PAGE_SIZE, offset: start })
 				: await searchSubjects({
-						keyword: q,
 						sort: requestSort,
 						tag: tag || undefined,
 						scoreMin: score ? Number(score) : undefined,
@@ -231,53 +157,11 @@
 		}
 	}
 
-	/**
-	 * A filter change: write the URL, then load if the query is actually new.
-	 * Re-selecting the current chip must not refetch.
-	 */
-	function apply() {
-		syncUrl();
-		if (stateKey() !== activeKey) void load(true);
-	}
-
-	function setSort(next: BangumiSort) {
-		if (next === sort) return;
-		sort = next;
-		apply();
-	}
-
-	function submitSearch(term: string) {
-		const cleaned = term.trim();
-		keyword = cleaned;
-		q = cleaned;
-		apply();
-	}
-
-	function resetFilters() {
-		sort = 'heat';
-		tag = '';
-		score = '';
-		year = '';
-		keyword = '';
-		q = '';
-		apply();
-	}
-
-	/* URL is the source of truth: a pinned query or the back gesture lands here. */
+	/* A prop change is a filter change: load if the query is actually new. */
 	let started = false;
 	$effect(() => {
-		const search = page.url.search;
+		const key = stateKey();
 		untrack(() => {
-			const next = readUrl(search);
-			const key = keyOf(next);
-			if (key !== stateKey()) {
-				sort = next.sort;
-				tag = next.tag;
-				score = next.score;
-				year = next.year;
-				q = next.q;
-				keyword = next.q;
-			}
 			if (!started) {
 				started = true;
 				void load(true);
@@ -308,6 +192,7 @@
 	 */
 	$effect(() => {
 		const el = sentinel;
+		atEnd = false;
 		if (!el) return;
 		const root = el.closest('main');
 		const observer = new IntersectionObserver(
@@ -316,7 +201,6 @@
 			},
 			{ root, rootMargin: `${PRELOAD_DISTANCE}px 0px` }
 		);
-		atEnd = false;
 		observer.observe(el);
 		return () => observer.disconnect();
 	});
@@ -326,25 +210,6 @@
 		if (!atEnd || loading || loadingMore || failed || moreFailed || !hasMore) return;
 		void load(false);
 	});
-
-	/* Return to top: `<main>` scrolls, not the document. */
-	$effect(() => {
-		const el = (gridEl ?? sentinel)?.closest('main');
-		if (!el) return;
-		const onScroll = () => {
-			showScrollTop = el.scrollTop > el.clientHeight * 1.25;
-		};
-		onScroll();
-		el.addEventListener('scroll', onScroll, { passive: true });
-		return () => el.removeEventListener('scroll', onScroll);
-	});
-
-	function scrollToTop() {
-		const el = (gridEl ?? sentinel)?.closest('main');
-		if (!el) return;
-		const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-		el.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
-	}
 
 	function openSubject(subject: BangumiSubject) {
 		selected = subject;
@@ -386,42 +251,6 @@
 	}
 </script>
 
-<div class="mb-4 flex flex-wrap items-center gap-1.5">
-	{#each BANGUMI_SORTS as option (option.value)}
-		<Chip selected={sort === option.value} onclick={() => setSort(option.value)}>
-			{option.label}
-		</Chip>
-	{/each}
-
-	<span class="mx-1 hidden h-4 w-px bg-sep lg:block" aria-hidden="true"></span>
-
-	<!-- The tag list is Bangumi's own; 全部 is the empty filter. -->
-	<div class="flex min-w-0 flex-wrap items-center gap-1.5">
-		<Select bind:value={tag} onchange={apply} label="标签" options={tagOptions} />
-		<Select bind:value={score} onchange={apply} label="评分" options={scoreOptions} />
-		<Select bind:value={year} onchange={apply} label="年份" options={yearOptions} />
-	</div>
-
-	{#if filtered}
-		<button
-			type="button"
-			onclick={resetFilters}
-			class="press h-7 shrink-0 rounded-full px-2.5 text-[11px] font-medium text-label-3 transition-colors hover:text-label"
-		>
-			清除筛选
-		</button>
-	{/if}
-
-	<SearchField
-		class="w-full sm:ml-auto sm:w-[17rem]"
-		size="md"
-		bind:value={keyword}
-		placeholder="搜索番剧名"
-		label="搜索番剧"
-		onsubmit={submitSearch}
-	/>
-</div>
-
 {#if failed && items.length === 0}
 	<EmptyState
 		icon={FilmSlate}
@@ -448,7 +277,7 @@
 			{#snippet action()}
 				<button
 					type="button"
-					onclick={resetFilters}
+					onclick={onReset}
 					class="press inline-flex h-8 items-center rounded-[8px] border border-sep bg-fill/60 px-3.5 text-[12px] font-medium text-label transition-colors hover:bg-fill-2"
 				>
 					清除筛选
@@ -529,17 +358,5 @@
 		<p class="py-6 text-center text-footnote text-label-3">已经到底了</p>
 	{/if}
 {/if}
-
-<button
-	type="button"
-	onclick={scrollToTop}
-	aria-label="回到顶部"
-	title="回到顶部"
-	data-visible={showScrollTop}
-	inert={!showScrollTop}
-	class="scroll-top press glass grid size-11 place-items-center rounded-full text-label-2 hover:text-label"
->
-	<ArrowUp size={17} weight="bold" aria-hidden="true" />
-</button>
 
 <AnimeSourcesOverlay bind:open={overlayOpen} subject={selected} bind:played={lastPlayed} />

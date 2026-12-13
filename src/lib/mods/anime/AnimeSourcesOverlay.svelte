@@ -1,4 +1,6 @@
 <script module lang="ts">
+	import type { BangumiSubject } from '#lib/api/bangumi';
+
 	/** The last episode opened from this panel, so reopening marks it. */
 	export interface AnimePlayed {
 		subjectId: number;
@@ -6,7 +8,15 @@
 		source: string;
 		road: number;
 		episode: number;
+		/** Set by 片库's resume: the episode's own page URL, which is what still
+		 *  identifies it after a site reorders its chapter list. */
+		episodeUrl?: string;
 	}
+
+	/** What the panel needs to open: a full Bangumi subject from a grid, or only
+	 *  the id/title/cover a stored favourite keeps. The detail call fills the
+	 *  rest when they are missing. */
+	export type AnimeSubjectSeed = Pick<BangumiSubject, 'id' | 'title'> & Partial<BangumiSubject>;
 </script>
 
 <script lang="ts">
@@ -31,18 +41,21 @@
 		CaretLeft,
 		CaretRight,
 		DeviceMobile,
+		Heart,
 		MagnifyingGlass,
 		Play,
 		SlidersHorizontal,
 		WarningCircle,
 		X
 	} from 'phosphor-svelte';
+	import { toast } from 'svelte-sonner';
 	import CachedImage from '#lib/components/CachedImage.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import Spinner from '#lib/ui/Spinner.svelte';
 	import { scrollEdge } from '#lib/actions/scroll-edge';
+	import { favouritesStore } from '#lib/stores/favourites.svelte';
 	import { enableLightDismissFallback, hideDialog, showDialog } from '#lib/utils/dialog';
-	import { getSubject, type BangumiSubject } from '#lib/api/bangumi';
+	import { getSubject } from '#lib/api/bangumi';
 	import { animeApi, describeAnimeError, isDesktop, toAnimeError } from './api';
 	import { animeRulesStore } from './rules.svelte';
 	import { episodeLabel, formatElapsed, hostOf } from './format';
@@ -53,14 +66,39 @@
 	const VISIBLE_HITS = 5;
 
 	let {
-		subject = null,
+		subject: seed = null,
 		open = $bindable(false),
 		played = $bindable(null)
 	}: {
-		subject?: BangumiSubject | null;
+		subject?: AnimeSubjectSeed | null;
 		open?: boolean;
 		played?: AnimePlayed | null;
 	} = $props();
+
+	/** A grid already hands over a full subject; a stored favourite carries only
+	 *  id/title/cover, so the empty fields stay empty until the detail lands. */
+	function toSubject(value: AnimeSubjectSeed): BangumiSubject {
+		return {
+			id: value.id,
+			title: value.title,
+			original: value.original ?? '',
+			cover: value.cover ?? '',
+			score: value.score ?? 0,
+			rank: value.rank ?? 0,
+			ratingTotal: value.ratingTotal ?? 0,
+			airDate: value.airDate ?? '',
+			airWeekday: value.airWeekday ?? 0,
+			eps: value.eps ?? 0,
+			platform: value.platform ?? '',
+			tags: value.tags ?? [],
+			summary: value.summary ?? '',
+			info: value.info ?? ''
+		};
+	}
+
+	/* Everything below reads `subject` as a complete record; only the seed is
+	   allowed to be partial. */
+	const subject = $derived(seed ? toSubject(seed) : null);
 
 	const desktop = isDesktop();
 
@@ -101,6 +139,9 @@
 		ruleId: string;
 		ruleName: string;
 		title: string;
+		subjectId: number;
+		subjectTitle: string;
+		subjectCover: string;
 	} | null>(null);
 
 	/* What the pane shows: the card's own metadata, enriched by the detail call. */
@@ -202,8 +243,12 @@
 			openedFor = key;
 			detail = null;
 			void begin(current);
-			/* The grid only carries a card's worth of data; the panel wants the synopsis. */
-			void loadDetail(current);
+			/* The grid carries tags and platform but no synopsis; a stored
+			   favourite carries neither. Only a subject that is actually
+			   missing something asks, so a complete one is never fetched twice. */
+			if (!current.summary || !current.platform || current.tags.length === 0) {
+				void loadDetail(current);
+			}
 		});
 	});
 
@@ -294,6 +339,9 @@
 					outcome.error ? 2 : outcome.items.length === 0 ? 1 : 0;
 				return rank(a) - rank(b) || a.ruleName.localeCompare(b.ruleName, 'zh-Hans-CN');
 			});
+			/* A row opened from 片库 asks for one rule's hit and the episode it
+			   stopped on. */
+			await resumeFromHint(current);
 		} catch (cause) {
 			if (request !== token) return;
 			searchError = toAnimeError(cause);
@@ -347,6 +395,22 @@
 		void loadChapters();
 	}
 
+	/**
+	 * 片库 stores the rule and the episode URL, not a search hit: reopen that
+	 * rule's first hit and let `loadChapters` land on the road holding the URL.
+	 * A record predating those fields arrives without a hint, and the panel
+	 * stays on the plain result list.
+	 */
+	async function resumeFromHint(current: BangumiSubject) {
+		const hint = played;
+		if (!hint?.episodeUrl || hint.subjectId !== current.id) return;
+		const outcome = outcomes.find((entry) => entry.ruleId === hint.ruleId);
+		const item = outcome?.items[0];
+		if (!outcome || !item) return;
+		picked = { ruleId: outcome.ruleId, ruleName: outcome.ruleName, item };
+		await loadChapters();
+	}
+
 	function backToResults() {
 		roadToken += 1;
 		picked = null;
@@ -368,9 +432,30 @@
 			const result = await animeApi.chapters(current.ruleId, current.item.source);
 			if (request !== roadToken) return;
 			roads = result;
-			/* Reopen on the road that was last played, when it still exists. */
-			const mark = pickedPlayed;
-			roadIndex = mark && mark.road < result.length ? mark.road : 0;
+			/*
+			 * A 片库 resume names an episode URL, not a road: find the road that
+			 * still holds it and re-point the marker at the episode's real index.
+			 * Otherwise reopen on the road that was last played, when it exists.
+			 */
+			const hint = played;
+			const hintUrl = hint?.episodeUrl ?? '';
+			const hintedRoad =
+				hint && hintUrl && hint.ruleId === current.ruleId
+					? result.findIndex((entry) => entry.urls.includes(hintUrl))
+					: -1;
+			const hintedTarget = hintedRoad >= 0 ? result[hintedRoad] : undefined;
+			if (hint && hintedTarget) {
+				const hintedEpisode = hintedTarget.urls.indexOf(hintUrl);
+				roadIndex = hintedRoad;
+				played = {
+					...hint,
+					road: hintedRoad,
+					episode: hintedEpisode >= 0 ? hintedEpisode : hint.episode
+				};
+			} else {
+				const mark = pickedPlayed;
+				roadIndex = mark && mark.road < result.length ? mark.road : 0;
+			}
 		} catch (cause) {
 			if (request !== roadToken) return;
 			roadError = toAnimeError(cause);
@@ -398,17 +483,45 @@
 			episodeIndex: index,
 			ruleId: current.ruleId,
 			ruleName: current.ruleName,
-			title: current.item.name
+			title: current.item.name,
+			subjectId: subject.id,
+			subjectTitle: subject.title,
+			subjectCover: subject.cover
 		};
 	}
 
+	/* Leaving the player returns to the source panel it came from, not to the
+	   grid: the episode that failed is still on screen, one road away. */
 	function stopPlayback() {
 		playback = null;
+		open = true;
 	}
 
 	function openSettings() {
 		open = false;
 		void goto(resolve('/settings'));
+	}
+
+	/* The same entry the 豆瓣 panel writes, under its own source key: a Bangumi
+	   subject and a Douban subject can share an id without being the same show. */
+	const favourited = $derived(subject ? favouritesStore.has(String(subject.id), 'bangumi') : false);
+
+	function toggleFavourite() {
+		const current = info;
+		if (!current) return;
+		const id = String(current.id);
+		if (favouritesStore.has(id, 'bangumi')) {
+			favouritesStore.remove(id, 'bangumi');
+			toast.success('已取消收藏');
+			return;
+		}
+		favouritesStore.add({
+			id,
+			title: current.title,
+			cover: current.cover,
+			source: 'bangumi'
+		});
+		toast.success('已添加到收藏');
 	}
 
 	function close() {
@@ -434,6 +547,20 @@
 				<div class="min-w-0 flex-1">
 					<p class="truncate text-caption text-label-2">{statusLine}</p>
 				</div>
+				<button
+					type="button"
+					aria-pressed={favourited}
+					aria-label={favourited ? '取消收藏' : '添加到收藏'}
+					onclick={toggleFavourite}
+					class="tap press grid size-8 place-items-center rounded-full bg-fill text-label-2 transition-colors hover:text-label pointer-coarse:size-11"
+				>
+					<Heart
+						size={15}
+						weight={favourited ? 'fill' : 'regular'}
+						class={favourited ? 'text-accent' : ''}
+						aria-hidden="true"
+					/>
+				</button>
 				<button
 					type="button"
 					aria-label="关闭"
@@ -968,6 +1095,9 @@
 		roads={playback.roads}
 		roadIndex={playback.roadIndex}
 		episodeIndex={playback.episodeIndex}
+		subjectId={playback.subjectId}
+		subjectTitle={playback.subjectTitle}
+		subjectCover={playback.subjectCover}
 		onclose={stopPlayback}
 		onprogress={(roadPosition, episode) => {
 			if (played) played = { ...played, road: roadPosition, episode };

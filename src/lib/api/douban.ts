@@ -29,7 +29,9 @@ interface DoubanResponse {
 	data?: DoubanSubject[];
 }
 
-const API_CACHE_MS = 10 * 60 * 1000;
+/* Two hours: these are chart listings, not live data. A ten-minute window
+   meant the discover page re-fetched on almost every launch. */
+const API_CACHE_MS = 2 * 60 * 60 * 1000;
 /* Per-attempt budget and attempts. A silent IPC call is bounded by the first,
    so a page reaches its error state instead of loading forever. */
 const ATTEMPT_TIMEOUT_MS = 12_000;
@@ -152,14 +154,34 @@ function subjectsOf(data: unknown): DoubanSubject[] {
  * request through the SvelteKit proxy that exists during `bun run dev`. Keeps the
  * UI inspectable in a browser without changing the shipped app's data path.
  */
-async function devProxyResult(url: string): Promise<{ status: number; body: string }> {
-	const response = await fetch(`/api/proxy?url=${encodeURIComponent(url)}`);
+async function devProxyResult(
+	url: string,
+	refresh = false
+): Promise<{ status: number; body: string }> {
+	/* `no-store` keeps a manual refresh from being answered by the browser's own
+	   HTTP cache, which sits in front of the proxy during `bun run dev`. */
+	const response = await fetch(`/api/proxy?url=${encodeURIComponent(url)}`, {
+		cache: refresh ? 'no-store' : 'default'
+	});
 	return { status: response.status, body: await response.text() };
 }
 
-async function fetchDoubanData<T = DoubanResponse>(url: string, expect: PayloadCheck): Promise<T> {
-	const cached = cacheGet(url);
-	if (cached !== undefined) return cached as T;
+/**
+ * One validated answer, from the cache or the network.
+ *
+ * `refresh` skips the *read* of the local cache and nothing else: the fresh
+ * answer is stored again, so the next launch — and every other screen — is warm.
+ * The TTL and the refusal handling are the same either way.
+ */
+async function fetchDoubanData<T = DoubanResponse>(
+	url: string,
+	expect: PayloadCheck,
+	{ refresh = false }: { refresh?: boolean } = {}
+): Promise<T> {
+	if (!refresh) {
+		const cached = cacheGet(url);
+		if (cached !== undefined) return cached as T;
+	}
 
 	const headers = {
 		'User-Agent':
@@ -186,7 +208,7 @@ async function fetchDoubanData<T = DoubanResponse>(url: string, expect: PayloadC
 							cache: false
 						}
 					})
-				: devProxyResult(url);
+				: devProxyResult(url, refresh);
 			const result = await withDeadline(request, ATTEMPT_TIMEOUT_MS + 3_000);
 
 			if (result.status < 200 || result.status >= 300) {
@@ -215,22 +237,33 @@ async function fetchDoubanData<T = DoubanResponse>(url: string, expect: PayloadC
 
 export async function fetchDoubanChart(
 	genreName: string,
-	{ start = 0, limit = 20 }: { start?: number; limit?: number } = {}
+	{
+		start = 0,
+		limit = 20,
+		refresh = false
+	}: { start?: number; limit?: number; refresh?: boolean } = {}
 ): Promise<DoubanSubject[]> {
 	const genreId = DOUBAN_CHART_GENRE_IDS[genreName];
 	if (!genreId) return [];
 
 	const url = `${DOUBAN_CHART_TOP_LIST_BASE}?type=${genreId}&interval_id=100:90&action=&start=${start}&limit=${limit}`;
 	try {
-		return subjectsOf(await fetchDoubanData(url, hasSubjects)).map(normalizeSubject);
+		return subjectsOf(await fetchDoubanData(url, hasSubjects, { refresh })).map(normalizeSubject);
 	} catch {
 		return [];
 	}
 }
 
-export async function fetchDoubanTags(type: 'movie' | 'tv' = 'movie'): Promise<string[]> {
+export async function fetchDoubanTags(
+	type: 'movie' | 'tv' = 'movie',
+	{ refresh = false }: { refresh?: boolean } = {}
+): Promise<string[]> {
 	try {
-		const data = await fetchDoubanData<DoubanResponse>(`${DOUBAN_TAGS_BASE}?type=${type}`, hasTags);
+		const data = await fetchDoubanData<DoubanResponse>(
+			`${DOUBAN_TAGS_BASE}?type=${type}`,
+			hasTags,
+			{ refresh }
+		);
 		return data.tags ?? [];
 	} catch {
 		return [];
@@ -282,7 +315,10 @@ export async function searchDouban(params: {
 	genres?: string;
 	countries?: string;
 	type?: 'movie' | 'tv';
+	/** Skip the cache read; the fresh answer is still stored. */
+	refresh?: boolean;
 }): Promise<DoubanSubject[]> {
+	const refresh = params.refresh === true;
 	if (Date.now() >= catalogueDownUntil) {
 		const query = new URLSearchParams();
 		if (params.sort) query.set('sort', params.sort);
@@ -296,7 +332,8 @@ export async function searchDouban(params: {
 		try {
 			const data = await fetchDoubanData<DoubanResponse>(
 				`${DOUBAN_NEW_SEARCH_API_BASE}?${query}`,
-				hasSubjects
+				hasSubjects,
+				{ refresh }
 			);
 			return subjectsOf(data).map(normalizeSubject);
 		} catch (error) {
@@ -305,7 +342,7 @@ export async function searchDouban(params: {
 		}
 	}
 
-	const data = await fetchDoubanData<DoubanResponse>(fallbackUrl(params), hasSubjects);
+	const data = await fetchDoubanData<DoubanResponse>(fallbackUrl(params), hasSubjects, { refresh });
 	return subjectsOf(data).map(normalizeSubject);
 }
 
@@ -371,6 +408,8 @@ export async function searchSubjects(params: {
 	sort: 'recommend' | 'time' | 'rank';
 	page_limit?: number;
 	page_start?: number;
+	/** Skip the cache read and store the fresh answer (manual refresh). */
+	refresh?: boolean;
 }): Promise<DoubanSubject[]> {
 	const query = new URLSearchParams({
 		type: params.type,
@@ -382,7 +421,8 @@ export async function searchSubjects(params: {
 
 	const data = await fetchDoubanData<DoubanResponse>(
 		`${DOUBAN_SEARCH_SUBJECTS_BASE}?${query}`,
-		hasSubjects
+		hasSubjects,
+		{ refresh: params.refresh === true }
 	);
 	const subjects = subjectsOf(data);
 
@@ -410,8 +450,9 @@ export async function fetchDoubanTVByTag(
 	{
 		sort,
 		page_limit = 20,
-		page_start = 0
-	}: { sort?: string; page_limit?: number; page_start?: number } = {}
+		page_start = 0,
+		refresh = false
+	}: { sort?: string; page_limit?: number; page_start?: number; refresh?: boolean } = {}
 ): Promise<DoubanSubject[]> {
 	const query = new URLSearchParams({
 		type: 'tv',
@@ -423,7 +464,8 @@ export async function fetchDoubanTVByTag(
 
 	const data = await fetchDoubanData<DoubanResponse>(
 		`${DOUBAN_SEARCH_SUBJECTS_BASE}?${query}`,
-		hasSubjects
+		hasSubjects,
+		{ refresh }
 	);
 	const subjects = subjectsOf(data);
 
@@ -464,7 +506,10 @@ export interface DoubanAbstract {
  * `subject_abstract` is the only detail endpoint Douban still serves without a
  * key: it carries the metadata the list APIs omit. Absent = degrade quietly.
  */
-export async function fetchSubjectAbstract(id: string): Promise<DoubanAbstract | null> {
+export async function fetchSubjectAbstract(
+	id: string,
+	{ refresh = false }: { refresh?: boolean } = {}
+): Promise<DoubanAbstract | null> {
 	type AbstractResponse = {
 		r?: number | string;
 		subject?: Record<string, unknown> & { short_comment?: { content?: string; author?: string } };
@@ -474,7 +519,8 @@ export async function fetchSubjectAbstract(id: string): Promise<DoubanAbstract |
 	try {
 		data = await fetchDoubanData<AbstractResponse>(
 			`https://movie.douban.com/j/subject_abstract?subject_id=${encodeURIComponent(id)}`,
-			(payload) => Number((payload as AbstractResponse | undefined)?.r) === 0
+			(payload) => Number((payload as AbstractResponse | undefined)?.r) === 0,
+			{ refresh }
 		);
 	} catch {
 		return null;

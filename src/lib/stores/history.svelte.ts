@@ -7,6 +7,11 @@ export interface HistoryItem {
 	cover?: string;
 	episode?: string | null;
 	episodeIndex?: number;
+	/** 番剧 only: the rule the episode was opened with, and its page URL. Old
+	 *  records predate them, so both are optional and absent means "no way back
+	 *  to the exact episode". */
+	ruleId?: string;
+	episodeUrl?: string;
 }
 
 /** Wire shape from Rust: absent optional fields arrive as `null`, and older
@@ -19,6 +24,8 @@ interface RawHistoryItem {
 	episode?: string | null;
 	episode_index?: number | null;
 	episodeIndex?: number | null;
+	ruleId?: string | null;
+	episodeUrl?: string | null;
 }
 
 /** Maximum number of entries kept, matching the Rust store. */
@@ -42,7 +49,9 @@ function normalize(item: HistoryItem): HistoryItem {
 		source: item.source,
 		...(item.cover ? { cover: item.cover } : {}),
 		episode: item.episode ?? null,
-		...(typeof item.episodeIndex === 'number' ? { episodeIndex: item.episodeIndex } : {})
+		...(typeof item.episodeIndex === 'number' ? { episodeIndex: item.episodeIndex } : {}),
+		...(item.ruleId ? { ruleId: item.ruleId } : {}),
+		...(item.episodeUrl ? { episodeUrl: item.episodeUrl } : {})
 	};
 }
 
@@ -53,7 +62,9 @@ function fromRaw(item: RawHistoryItem): HistoryItem {
 		source: item.source,
 		cover: item.cover ?? undefined,
 		episode: item.episode ?? null,
-		episodeIndex: item.episodeIndex ?? item.episode_index ?? undefined
+		episodeIndex: item.episodeIndex ?? item.episode_index ?? undefined,
+		ruleId: item.ruleId ?? undefined,
+		episodeUrl: item.episodeUrl ?? undefined
 	});
 }
 

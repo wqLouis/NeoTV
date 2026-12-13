@@ -1,14 +1,12 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { WarningCircle } from 'phosphor-svelte';
 	import VideoPlayer from '#lib/components/VideoPlayer.svelte';
-	import Spinner from '#lib/ui/Spinner.svelte';
+	import { historyStore } from '#lib/stores/history.svelte';
 	import { settingsStore } from '#lib/stores/settings.svelte';
 	import { setImmersive, setOrientation } from '#lib/utils/system-insets';
 	import { animeApi, describeAnimeError, toAnimeError } from './api';
-	import { isAndroidProbeAvailable, probeMediaOnAndroid } from './android-probe';
 	import { episodeLabel } from './format';
-	import type { AnimeError, KazumiRule, MediaResolution, Road } from './types';
+	import type { AnimeError, MediaResolution, Road } from './types';
 
 	let {
 		ruleId,
@@ -17,6 +15,9 @@
 		roads,
 		roadIndex = 0,
 		episodeIndex = 0,
+		subjectId,
+		subjectTitle,
+		subjectCover,
 		onclose,
 		onprogress
 	}: {
@@ -27,6 +28,10 @@
 		roads: Road[];
 		roadIndex?: number;
 		episodeIndex?: number;
+		/** The Bangumi subject the episode belongs to, for the 片库 history row. */
+		subjectId?: number;
+		subjectTitle?: string;
+		subjectCover?: string;
 		onclose: () => void;
 		/** Reports the episode being resolved so the grid can mark it. */
 		onprogress?: (road: number, episode: number) => void;
@@ -35,19 +40,15 @@
 	let activeRoad = $state(0);
 	let activeEpisode = $state(0);
 	let status = $state<'resolving' | 'ready' | 'error'>('resolving');
-	let stage = $state<'static' | 'probe'>('static');
 	let media = $state<MediaResolution | null>(null);
 	let error = $state<AnimeError | null>(null);
 	/* A playback failure from the player itself, as opposed to a resolve failure. */
 	let failure = $state<string | null>(null);
-	let waited = $state(0);
 	let token = 0;
-	let clock: ReturnType<typeof setInterval> | null = null;
-	let startedAt = 0;
 	let primed = false;
-	/* The rule's UA/Referer, fetched once: the probe needs them to load the page,
-	   and the player needs them on every segment afterwards. */
-	let ruleHeaders: Promise<{ userAgent: string; referer: string }> | null = null;
+	/* The last episode written to history, so re-resolving the same episode (a
+	   retry, a failed static pass) never writes the same record twice. */
+	let recorded = '';
 
 	const road = $derived(roads[activeRoad] ?? roads[0] ?? null);
 	const episodes = $derived(
@@ -63,62 +64,71 @@
 	);
 	const described = $derived(describeAnimeError(error));
 
-	async function headersFor(ruleId: string): Promise<{ userAgent: string; referer: string }> {
-		ruleHeaders ??= animeApi
-			.getRule(ruleId)
-			.then(({ rule }) => ruleHeadersOf(rule))
-			.catch(() => ({ userAgent: '', referer: '' }));
-		return ruleHeaders;
-	}
-
-	/** Mirrors the backend's `media_headers`: the rule's UA, then referer or base. */
-	function ruleHeadersOf(rule: KazumiRule): { userAgent: string; referer: string } {
+	/*
+	 * The failed stage's own pickers, handed to the player so nothing unmounts:
+	 * the same roads and episodes the sheet offered, with callbacks that
+	 * re-resolve in place. Leaving the player stays the secondary action.
+	 */
+	const recovery = $derived.by(() => {
+		if (status !== 'error' && !failure) return null;
 		return {
-			userAgent: rule.userAgent?.trim() ?? '',
-			referer: rule.referer?.trim() || rule.baseURL?.trim() || ''
+			title: failure ? '这条线路放不了' : described.title,
+			detail: failure ?? described.detail,
+			lines: roads.map((entry, index) => ({
+				id: String(index),
+				label: entry.name,
+				meta: `${entry.urls.length} 集`,
+				active: index === activeRoad
+			})),
+			episodes: episodes.map((entry, index) => ({
+				id: String(index),
+				label: entry.episode,
+				active: index === activeEpisode
+			})),
+			onLine: (id: string) => pickRoad(Number(id)),
+			onEpisode: (id: string) => pickEpisode(Number(id)),
+			onRetry: road ? retry : undefined,
+			onLeave: close,
+			leaveLabel: '返回片源'
 		};
-	}
+	});
 
 	/**
-	 * The sniffing pass. Desktop gets a hidden Tauri webview; a phone cannot open
-	 * one, so the host app runs the same sniff in its own offscreen WebView and
-	 * answers through the JS bridge (`android-probe.ts`).
+	 * The sniffing pass. Rust runs it either way: a hidden Tauri webview on
+	 * desktop, the app's own offscreen WebView on a phone. The rule's UA/Referer
+	 * travel inside the answer, so the player sends them with every segment.
 	 */
 	async function probeEpisode(pageUrl: string): Promise<MediaResolution> {
-		if (!isAndroidProbeAvailable()) return animeApi.probe(ruleId, pageUrl);
-		const { userAgent, referer } = await headersFor(ruleId);
-		const url = await probeMediaOnAndroid({ url: pageUrl, userAgent, referer });
-		const headers: Record<string, string> = {};
-		if (userAgent) headers['User-Agent'] = userAgent;
-		if (referer) headers['Referer'] = referer;
-		const path = url.split(/[?#]/)[0]?.toLowerCase() ?? '';
-		return {
-			url,
-			kind: path.endsWith('.m3u8') ? 'hls' : 'native',
-			strategy: 'webview',
-			headers,
-			pageUrl
-		};
-	}
-
-	function stopClock() {
-		if (clock) clearInterval(clock);
-		clock = null;
-	}
-
-	function startClock() {
-		stopClock();
-		startedAt = Date.now();
-		waited = 0;
-		clock = setInterval(() => {
-			waited = Math.floor((Date.now() - startedAt) / 1000);
-		}, 1000);
+		return animeApi.probe(ruleId, pageUrl);
 	}
 
 	function close() {
 		token += 1;
-		stopClock();
 		onclose();
+	}
+
+	/**
+	 * Record the episode when it starts resolving, not when the player closes:
+	 * quitting mid-episode still has to leave a row 片库 can resume. The movie
+	 * player writes one entry per episode it opens; `recorded` is the same
+	 * discipline as a guard, because a resolve can be retried or superseded.
+	 */
+	function recordHistory(roadPosition: number, index: number, url: string) {
+		if (subjectId === undefined) return;
+		const key = `${ruleId}|${url}`;
+		if (recorded === key) return;
+		recorded = key;
+		const current = roads[roadPosition];
+		historyStore.add({
+			id: String(subjectId),
+			title: subjectTitle || title,
+			source: 'bangumi',
+			cover: subjectCover,
+			episode: current ? episodeLabel(current.identifiers, index) : undefined,
+			episodeIndex: index,
+			ruleId,
+			episodeUrl: url
+		});
 	}
 
 	/**
@@ -135,12 +145,11 @@
 		const request = ++token;
 		activeEpisode = index;
 		status = 'resolving';
-		stage = 'static';
 		media = null;
 		error = null;
 		failure = null;
-		startClock();
 		onprogress?.(activeRoad, index);
+		recordHistory(activeRoad, index, url);
 
 		try {
 			let resolution: MediaResolution;
@@ -148,7 +157,6 @@
 				resolution = await animeApi.media(ruleId, url);
 			} catch {
 				if (request !== token) return;
-				stage = 'probe';
 				resolution = await probeEpisode(url);
 			}
 			if (request !== token) return;
@@ -158,16 +166,25 @@
 			if (request !== token) return;
 			error = toAnimeError(cause);
 			status = 'error';
-		} finally {
-			if (request === token) stopClock();
 		}
 	}
 
-	function selectRoad(index: number) {
-		if (index === activeRoad) return;
-		activeRoad = index;
-		activeEpisode = 0;
-		void resolve(0);
+	/**
+	 * Recovery pickers. Both stay inside the player: a road change starts at its
+	 * first episode, re-picking the same road or episode retries it, and
+	 * `resolve` clears the failure, so the panel gives way to the waiting line.
+	 */
+	function pickRoad(index: number) {
+		const next = Math.min(Math.max(index, 0), Math.max(roads.length - 1, 0));
+		if (next !== activeRoad) {
+			activeRoad = next;
+			activeEpisode = 0;
+		}
+		void resolve(activeEpisode);
+	}
+
+	function pickEpisode(index: number) {
+		void resolve(index);
 	}
 
 	function handleEnded() {
@@ -184,16 +201,11 @@
 	function handlePlayerError(message: string) {
 		console.error('[AnimePlayer] playback error:', message);
 		token += 1;
-		stopClock();
-		failure = '这条线路的视频流无法播放，可以重新解析，或返回换个线路。';
+		failure = '视频流没有响应，换一条线路或重新选集。';
 	}
 
 	function retry() {
-		if (failure) {
-			failure = null;
-			void resolve(activeEpisode);
-			return;
-		}
+		failure = null;
 		void resolve(activeEpisode);
 	}
 
@@ -238,15 +250,15 @@
 
 	$effect(() => () => {
 		token += 1;
-		stopClock();
 	});
 </script>
 
 <svelte:window
 	onkeydown={(event) => {
 		if (event.key !== 'Escape') return;
-		/* While the film plays, the player owns Escape (it exits fullscreen). */
-		if (status === 'ready') return;
+		/* While the film plays, the player owns Escape (it exits fullscreen);
+		   on the recovery panel it is the way back out. */
+		if (status === 'ready' && !failure) return;
 		event.preventDefault();
 		close();
 	}}
@@ -259,98 +271,19 @@
 	aria-modal="true"
 	aria-label="番剧播放"
 >
-	{#if status === 'ready' && media && !failure}
-		<VideoPlayer
-			src={media.url}
-			type={media.kind === 'hls' ? 'hls' : 'native'}
-			poster=""
-			title={`${title} · ${episodeName}`}
-			{episodes}
-			requestHeaders={media.headers}
-			currentEpisodeIndex={activeEpisode}
-			onEpisodeChange={handleEpisodeChange}
-			onEnded={handleEnded}
-			onError={handlePlayerError}
-			onReturn={close}
-		/>
-	{:else if status === 'error' || failure}
-		<div
-			class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black px-6 text-center text-white"
-		>
-			<div class="mb-1 grid size-12 place-items-center rounded-full bg-white/10">
-				<WarningCircle size={22} aria-hidden="true" />
-			</div>
-			<p class="text-[15px] font-semibold">{failure ? '播放失败' : described.title}</p>
-			<p class="max-w-[22rem] text-[12.5px] leading-relaxed text-white/60">
-				{failure ?? described.detail}
-			</p>
-			{#if error?.details}
-				<p class="max-w-xs font-mono text-[10px] leading-relaxed break-words text-white/35">
-					{error.details}
-				</p>
-			{/if}
-			<p class="tnum mt-1 text-[11px] text-white/35">
-				{ruleName} · {road?.name ?? ''} · {episodeName}
-			</p>
-			<div class="mt-3 flex flex-wrap items-center justify-center gap-2">
-				<button
-					type="button"
-					onclick={retry}
-					class="press h-9 rounded-full bg-accent px-5 text-[13px] font-semibold text-accent-label shadow-float hover:brightness-105"
-				>
-					{failure ? '重新解析' : '重试'}
-				</button>
-				<button
-					type="button"
-					onclick={close}
-					class="player-chrome press h-9 rounded-full bg-[var(--player-chrome)] px-5 text-[13px] font-medium text-white/85 hover:bg-white/14 hover:text-white"
-				>
-					返回结果
-				</button>
-			</div>
-		</div>
-	{:else}
-		<div
-			class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black px-6 text-center text-white"
-		>
-			<div
-				class="player-chrome grid size-12 place-items-center rounded-full bg-[var(--player-chrome)]"
-			>
-				<Spinner class="size-5" label="正在解析播放地址" />
-			</div>
-			<p class="text-[15px] font-semibold">正在解析播放地址…</p>
-			<p class="max-w-[22rem] text-[12.5px] leading-relaxed text-white/55">
-				{stage === 'static'
-					? '先看页面里有没有现成的播放流。'
-					: '站点用脚本拼接播放流，正在内嵌页面里嗅探，最多约 25 秒。'}
-			</p>
-			<p class="tnum text-[11px] text-white/35">
-				{ruleName} · {road?.name ?? ''} · {episodeName} · 已等待 {waited} 秒
-			</p>
-			{#if roads.length > 1}
-				<div class="mt-1 flex flex-wrap items-center justify-center gap-1.5">
-					{#each roads as entry, index (entry.name + index)}
-						<button
-							type="button"
-							onclick={() => selectRoad(index)}
-							aria-pressed={index === activeRoad}
-							class="press inline-flex h-9 max-w-[12rem] items-center rounded-full border px-3 text-[11.5px] font-medium transition-colors {index ===
-							activeRoad
-								? 'border-white/25 bg-white/15 text-white'
-								: 'border-white/10 text-white/60 hover:border-white/20 hover:text-white/85'}"
-						>
-							<span class="truncate">{entry.name}</span>
-						</button>
-					{/each}
-				</div>
-			{/if}
-			<button
-				type="button"
-				onclick={close}
-				class="press mt-2 h-9 rounded-full border border-white/15 px-5 text-[12.5px] font-medium text-white/70 hover:border-white/25 hover:text-white"
-			>
-				取消
-			</button>
-		</div>
-	{/if}
+	<VideoPlayer
+		src={media?.url ?? ''}
+		type={media?.kind === 'hls' ? 'hls' : 'native'}
+		poster=""
+		title={`${title} · ${episodeName}`}
+		{episodes}
+		requestHeaders={media?.headers ?? {}}
+		currentEpisodeIndex={activeEpisode}
+		onEpisodeChange={handleEpisodeChange}
+		onEnded={handleEnded}
+		onError={handlePlayerError}
+		onReturn={close}
+		resolving={status === 'resolving'}
+		{recovery}
+	/>
 </div>

@@ -6,6 +6,7 @@
 	import { ArrowUp, Compass, Play, Heart, Copy, FunnelSimple, X, PushPin } from 'phosphor-svelte';
 	import { searchDouban, searchSubjects, type DoubanSubject } from '#lib/api/douban';
 	import { DOUBAN_CHART_GENRE_IDS } from '#lib/api/constants';
+	import { BANGUMI_SORTS, BANGUMI_TAG_CHOICES, type BangumiSort } from '#lib/api/bangumi';
 	import SegmentedControl from '#lib/ui/SegmentedControl.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Select from '#lib/ui/Select.svelte';
@@ -73,11 +74,33 @@
 		{ value: '7,10', label: '7 分以上' }
 	];
 
+	/* 番剧 runs on Bangumi, so its sort, tag, score and year are their own set. */
+	const animeTags = BANGUMI_TAG_CHOICES.filter((choice) => choice.value !== '');
+	const animeTagOptions = [{ value: '', label: '全部标签' }, ...animeTags];
+	const animeScoreOptions = [
+		{ value: '', label: '全部评分' },
+		{ value: '9', label: '9 分以上' },
+		{ value: '8', label: '8 分以上' },
+		{ value: '7', label: '7 分以上' }
+	];
+	const animeYearOptions = [
+		{ value: '', label: '全部年份' },
+		...Array.from({ length: 8 }, (_, index) => new Date().getFullYear() - index).map((year) => ({
+			value: String(year),
+			label: `${year} 年`
+		}))
+	];
+
 	let kind = $state<Kind>('movie');
 	let sort = $state<Sort>('T');
 	let genre = $state('');
 	let country = $state('');
 	let range = $state('0,10');
+
+	let animeSort = $state<BangumiSort>('heat');
+	let tag = $state('');
+	let score = $state('');
+	let year = $state('');
 
 	let items = $state<DoubanSubject[]>([]);
 	let loading = $state(true);
@@ -98,6 +121,7 @@
 	let showScrollTop = $state(false);
 	let sentinel = $state<HTMLDivElement | null>(null);
 	let gridEl = $state<HTMLDivElement | null>(null);
+	let pageEl = $state<HTMLDivElement | null>(null);
 	let columns = $state(3);
 
 	/* Touch filtering: the three selects are unusable on a phone, so compact
@@ -109,13 +133,32 @@
 	   so the control would promise a place the viewer can never open. */
 	const hasSidebar = $derived(shellStore.mode === 'sidebar');
 	const activeFilters = $derived(
-		[
-			genre ? { key: 'genre', label: genre } : null,
-			country ? { key: 'country', label: country } : null,
-			range !== '0,10'
-				? { key: 'range', label: ranges.find((r) => r.value === range)?.label ?? '' }
-				: null
-		].filter((entry): entry is { key: string; label: string } => entry !== null)
+		(kind === 'anime'
+			? [
+					tag
+						? { key: 'tag', label: animeTags.find((entry) => entry.value === tag)?.label ?? tag }
+						: null,
+					score
+						? {
+								key: 'score',
+								label: animeScoreOptions.find((entry) => entry.value === score)?.label ?? ''
+							}
+						: null,
+					year
+						? {
+								key: 'year',
+								label: animeYearOptions.find((entry) => entry.value === year)?.label ?? ''
+							}
+						: null
+				]
+			: [
+					genre ? { key: 'genre', label: genre } : null,
+					country ? { key: 'country', label: country } : null,
+					range !== '0,10'
+						? { key: 'range', label: ranges.find((r) => r.value === range)?.label ?? '' }
+						: null
+				]
+		).filter((entry): entry is { key: string; label: string } => entry !== null)
 	);
 
 	/* Fill the open cells of the current row, then one whole row. */
@@ -125,25 +168,50 @@
 	/* TV has categories instead of genres, and no country/score filters. */
 	const genreOptions = $derived(
 		kind === 'tv'
-			? [{ value: '', label: '全部剧集' }, ...tvTags.map((tag) => ({ value: tag, label: tag }))]
+			? [{ value: '', label: '全部剧集' }, ...tvTags.map((item) => ({ value: item, label: item }))]
 			: [{ value: '', label: '全部类型' }, ...genres.map((item) => ({ value: item, label: item }))]
 	);
-	const genreChoices = $derived(kind === 'tv' ? tvTags : genres);
+	/* The compact sheet's chip groups, in the same order as the row's selects. */
+	const sheetChoices = $derived(
+		kind === 'anime'
+			? [{ value: '', label: '全部' }, ...animeTags]
+			: [
+					{ value: '', label: '全部' },
+					...(kind === 'tv' ? tvTags : genres).map((item) => ({ value: item, label: item }))
+				]
+	);
 
 	/** The filter state as a `/browse` query, so a pin is just a link. */
 	const query = $derived(
-		[
-			kind !== 'movie' ? `type=${kind}` : '',
-			sort !== 'T' ? `sort=${sort}` : '',
-			genre ? `genre=${encodeURIComponent(genre)}` : '',
-			country ? `country=${encodeURIComponent(country)}` : '',
-			range !== '0,10' ? `range=${encodeURIComponent(range)}` : ''
-		]
+		(kind === 'anime'
+			? [
+					'type=anime',
+					animeSort !== 'heat' ? `sort=${animeSort}` : '',
+					tag ? `tag=${encodeURIComponent(tag)}` : '',
+					score ? `score=${score}` : '',
+					year ? `year=${year}` : ''
+				]
+			: [
+					kind !== 'movie' ? `type=${kind}` : '',
+					sort !== 'T' ? `sort=${sort}` : '',
+					genre ? `genre=${encodeURIComponent(genre)}` : '',
+					country ? `country=${encodeURIComponent(country)}` : '',
+					range !== '0,10' ? `range=${encodeURIComponent(range)}` : ''
+				]
+		)
 			.filter(Boolean)
 			.join('&')
 	);
 	const pinLabel = $derived(
-		[kind === 'movie' ? '电影' : '剧集', genre, country, range === '0,10' ? '' : rangeLabel]
+		(kind === 'anime'
+			? [
+					'番剧',
+					tag ? (animeTags.find((entry) => entry.value === tag)?.label ?? tag) : '',
+					score ? (animeScoreOptions.find((entry) => entry.value === score)?.label ?? '') : '',
+					year ? (animeYearOptions.find((entry) => entry.value === year)?.label ?? '') : ''
+				]
+			: [kind === 'movie' ? '电影' : '剧集', genre, country, range === '0,10' ? '' : rangeLabel]
+		)
 			.filter(Boolean)
 			.join(' · ')
 	);
@@ -153,20 +221,35 @@
 		const params = new URLSearchParams(search);
 		const type = params.get('type');
 		const order = params.get('sort');
-		const score = params.get('range');
+		const rating = params.get('range');
+		const anime = type === 'anime';
 		return {
-			kind: (type === 'anime' ? 'anime' : type === 'tv' ? 'tv' : 'movie') as Kind,
-			sort: (order === 'R' || order === 'S' ? order : 'T') as Sort,
+			kind: (anime ? 'anime' : type === 'tv' ? 'tv' : 'movie') as Kind,
+			sort: (anime ? 'T' : order === 'R' || order === 'S' ? order : 'T') as Sort,
 			genre: (() => {
 				const value = params.get('genre') ?? '';
-				if (!value || type === 'anime') return '';
+				if (!value || anime) return '';
 				return (type === 'tv' ? tvTags.includes(value) : genres.includes(value)) ? value : '';
 			})(),
-			country: type === 'anime' ? '' : (params.get('country') ?? ''),
-			range:
-				type !== 'anime' && ranges.some((entry) => entry.value === score)
-					? (score as string)
-					: '0,10'
+			country: anime ? '' : (params.get('country') ?? ''),
+			range: !anime && ranges.some((entry) => entry.value === rating) ? (rating as string) : '0,10',
+			animeSort: (anime && BANGUMI_SORTS.some((entry) => entry.value === order)
+				? order
+				: 'heat') as BangumiSort,
+			tag:
+				anime && animeTags.some((entry) => entry.value === params.get('tag'))
+					? (params.get('tag') ?? '')
+					: '',
+			score:
+				anime &&
+				animeScoreOptions.some((entry) => entry.value !== '' && entry.value === params.get('score'))
+					? (params.get('score') ?? '')
+					: '',
+			year:
+				anime &&
+				animeYearOptions.some((entry) => entry.value !== '' && entry.value === params.get('year'))
+					? (params.get('year') ?? '')
+					: ''
 		};
 	}
 
@@ -186,6 +269,10 @@
 		genre = next.genre;
 		country = next.country;
 		range = next.range;
+		animeSort = next.animeSort;
+		tag = next.tag;
+		score = next.score;
+		year = next.year;
 		syncUrl();
 		load(true);
 	}
@@ -289,13 +376,21 @@
 				next.sort !== sort ||
 				next.genre !== genre ||
 				next.country !== country ||
-				next.range !== range;
+				next.range !== range ||
+				next.animeSort !== animeSort ||
+				next.tag !== tag ||
+				next.score !== score ||
+				next.year !== year;
 			if (changed) {
 				kind = next.kind;
 				sort = next.sort;
 				genre = next.genre;
 				country = next.country;
 				range = next.range;
+				animeSort = next.animeSort;
+				tag = next.tag;
+				score = next.score;
+				year = next.year;
 			}
 			if (!started) {
 				started = true;
@@ -317,11 +412,8 @@
 	 * intersection change would fire, and a short first page would stall for good.
 	 */
 	$effect(() => {
-		if (kind === 'anime') {
-			atEnd = false;
-			return;
-		}
 		const el = sentinel;
+		atEnd = false;
 		if (!el) return;
 		const root = el.closest('main');
 		const observer = new IntersectionObserver(
@@ -330,26 +422,22 @@
 			},
 			{ root, rootMargin: `${PRELOAD_DISTANCE}px 0px` }
 		);
-		atEnd = false;
 		observer.observe(el);
 		return () => observer.disconnect();
 	});
 
 	$effect(() => {
-		if (kind === 'anime' || !atEnd || loading || loadingMore || failed || !hasMore) return;
+		if (!atEnd || loading || loadingMore || failed || !hasMore) return;
 		void load(false);
 	});
 
 	/*
 	 * Return to top: the shell's `<main>` is the scroll container, so the
 	 * document's `scrollY` stays at 0 and the button has to watch the element.
+	 * Both grids live under it, so 番剧 gets the same control.
 	 */
 	$effect(() => {
-		if (kind === 'anime') {
-			showScrollTop = false;
-			return;
-		}
-		const el = (gridEl ?? sentinel)?.closest('main');
+		const el = pageEl?.closest('main');
 		if (!el) return;
 		const onScroll = () => {
 			showScrollTop = el.scrollTop > el.clientHeight * 1.25;
@@ -360,38 +448,60 @@
 	});
 
 	function scrollToTop() {
-		const el = (gridEl ?? sentinel)?.closest('main');
+		const el = pageEl?.closest('main');
 		if (!el) return;
 		const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 		el.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
 	}
 
 	function apply(
-		next: Partial<{ kind: Kind; sort: Sort; genre: string; country: string; range: string }>
+		next: Partial<{
+			kind: Kind;
+			sort: Sort;
+			genre: string;
+			country: string;
+			range: string;
+			animeSort: BangumiSort;
+			tag: string;
+			score: string;
+			year: string;
+		}>
 	) {
 		if (next.kind !== undefined && next.kind !== kind) {
 			kind = next.kind;
 			genre = '';
 			country = '';
 			range = '0,10';
+			tag = '';
+			score = '';
+			year = '';
+			animeSort = 'heat';
 		}
 		if (next.sort !== undefined) sort = next.sort;
 		if (next.genre !== undefined) genre = next.genre;
 		if (next.country !== undefined) country = next.country;
 		if (next.range !== undefined) range = next.range;
+		if (next.animeSort !== undefined) animeSort = next.animeSort;
+		if (next.tag !== undefined) tag = next.tag;
+		if (next.score !== undefined) score = next.score;
+		if (next.year !== undefined) year = next.year;
 		syncUrl();
-		/* Douban only: the anime segment owns its own search. */
+		/* Douban only: 番剧 pages itself from its props. */
 		if (kind !== 'anime') load(true);
 	}
 
 	function clearFilter(key: string) {
 		if (key === 'genre') apply({ genre: '' });
 		else if (key === 'country') apply({ country: '' });
-		else apply({ range: '0,10' });
+		else if (key === 'range') apply({ range: '0,10' });
+		else if (key === 'tag') apply({ tag: '' });
+		else if (key === 'score') apply({ score: '' });
+		else apply({ year: '' });
 	}
 
 	function resetFilters() {
-		apply({ genre: '', country: '', range: '0,10' });
+		if (kind === 'anime') apply({ tag: '', score: '', year: '' });
+		else apply({ genre: '', country: '', range: '0,10' });
 	}
 
 	function openSubject(subject: DoubanSubject) {
@@ -445,19 +555,20 @@
 	}
 </script>
 
-<div class="mx-auto w-full max-w-[96rem] px-(--page-x) pt-4 pb-12">
-	<header class="mb-4 flex flex-wrap items-end justify-between gap-3">
-		<div>
+<div bind:this={pageEl} class="mx-auto w-full max-w-[96rem] px-(--page-x) pt-4 pb-12">
+	<header class="mb-4 flex items-end justify-between gap-3">
+		<div class="min-w-0">
 			<h1 class="text-title-1 text-label">浏览</h1>
 			<p class="mt-0.5 text-[11px] text-label-3">
 				{kind === 'movie'
-					? '按类型、地区与评分翻阅豆瓣目录'
+					? '翻阅豆瓣电影目录'
 					: kind === 'tv'
-						? '按剧集分类翻阅豆瓣剧集'
-						: '按标签、评分与年份翻阅 Bangumi 番剧'}
+						? '翻阅豆瓣剧集目录'
+						: '翻阅 Bangumi 番剧'}
 			</p>
 		</div>
 		<SegmentedControl
+			class="shrink-0"
 			options={typeOptions}
 			value={kind}
 			onchange={(value) => apply({ kind: value })}
@@ -465,18 +576,48 @@
 		/>
 	</header>
 
-	<!-- Douban's sort, genre, region and score do not exist for the anime segment. -->
-	{#if kind !== 'anime'}
-		<div class="mb-3 flex flex-wrap items-center gap-1.5">
+	<!-- One row for every kind: sort, the wide-screen selects, pin, then the compact 筛选 sheet. -->
+	<div class="mb-3 flex flex-wrap items-center gap-1.5">
+		{#if kind === 'anime'}
+			{#each BANGUMI_SORTS as option (option.value)}
+				<Chip
+					selected={animeSort === option.value}
+					onclick={() => apply({ animeSort: option.value })}
+				>
+					{option.label}
+				</Chip>
+			{/each}
+		{:else}
 			{#each sortOptions as option (option.value)}
 				<Chip selected={sort === option.value} onclick={() => apply({ sort: option.value })}>
 					{option.label}
 				</Chip>
 			{/each}
+		{/if}
 
-			<span class="mx-1 hidden h-4 w-px bg-sep lg:block" aria-hidden="true"></span>
+		<span class="mx-1 hidden h-4 w-px bg-sep lg:block" aria-hidden="true"></span>
 
-			<div class="hidden items-center gap-1.5 lg:flex">
+		<div class="hidden items-center gap-1.5 lg:flex">
+			{#if kind === 'anime'}
+				<Select
+					bind:value={tag}
+					onchange={() => apply({ tag })}
+					label="标签"
+					options={animeTagOptions}
+				/>
+				<Select
+					bind:value={score}
+					onchange={() => apply({ score })}
+					label="评分"
+					options={animeScoreOptions}
+				/>
+				<Select
+					bind:value={year}
+					onchange={() => apply({ year })}
+					label="年份"
+					options={animeYearOptions}
+				/>
+			{:else}
 				<Select
 					bind:value={genre}
 					onchange={() => apply({ genre })}
@@ -502,70 +643,70 @@
 						options={ranges}
 					/>
 				{/if}
-			</div>
-
-			{#if hasSidebar}
-				<button
-					type="button"
-					onclick={togglePin}
-					aria-pressed={pinned}
-					title={pinned ? '从边栏移除这组筛选' : '把这组筛选固定到边栏'}
-					class="press hidden h-8 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors lg:inline-flex {pinned
-						? 'border-transparent bg-accent-soft text-accent-text'
-						: 'border-sep bg-fill/60 text-label-2 hover:text-label'}"
-				>
-					<PushPin size={14} weight={pinned ? 'fill' : 'regular'} aria-hidden="true" />
-					{pinned ? '已固定' : '固定到边栏'}
-				</button>
 			{/if}
-
-			<button
-				type="button"
-				onclick={() => (filtersOpen = true)}
-				class="press ml-auto inline-flex h-8 items-center gap-1.5 rounded-full border border-sep bg-fill/60 px-3 text-[12px] font-medium transition-colors lg:hidden {activeFilters.length >
-				0
-					? 'border-transparent bg-accent-soft text-accent-text'
-					: 'text-label-2'}"
-				aria-haspopup="dialog"
-			>
-				<FunnelSimple size={14} weight="bold" aria-hidden="true" />
-				筛选
-				{#if activeFilters.length > 0}
-					<span
-						class="tnum rounded-full bg-accent px-1.5 text-[10px] font-semibold text-accent-label"
-					>
-						{activeFilters.length}
-					</span>
-				{/if}
-			</button>
 		</div>
 
-		{#if activeFilters.length > 0}
-			<div class="mb-3 flex flex-wrap items-center gap-1.5">
-				{#each activeFilters as filter (filter.key)}
-					<button
-						type="button"
-						onclick={() => clearFilter(filter.key)}
-						class="press inline-flex h-7 items-center gap-1 rounded-full bg-fill-2 pr-1.5 pl-2.5 text-[11px] font-medium text-label"
-						aria-label={`移除筛选 ${filter.label}`}
-					>
-						{filter.label}
-						<X size={11} weight="bold" aria-hidden="true" />
-					</button>
-				{/each}
+		{#if hasSidebar}
+			<button
+				type="button"
+				onclick={togglePin}
+				aria-pressed={pinned}
+				title={pinned ? '从边栏移除这组筛选' : '把这组筛选固定到边栏'}
+				class="press hidden h-8 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors lg:inline-flex {pinned
+					? 'border-transparent bg-accent-soft text-accent-text'
+					: 'border-sep bg-fill/60 text-label-2 hover:text-label'}"
+			>
+				<PushPin size={14} weight={pinned ? 'fill' : 'regular'} aria-hidden="true" />
+				{pinned ? '已固定' : '固定到边栏'}
+			</button>
+		{/if}
+
+		<button
+			type="button"
+			onclick={() => (filtersOpen = true)}
+			class="press ml-auto inline-flex h-8 items-center gap-1.5 rounded-full border border-sep bg-fill/60 px-3 text-[12px] font-medium transition-colors lg:hidden {activeFilters.length >
+			0
+				? 'border-transparent bg-accent-soft text-accent-text'
+				: 'text-label-2'}"
+			aria-haspopup="dialog"
+		>
+			<FunnelSimple size={14} weight="bold" aria-hidden="true" />
+			筛选
+			{#if activeFilters.length > 0}
+				<span
+					class="tnum rounded-full bg-accent px-1.5 text-[10px] font-semibold text-accent-label"
+				>
+					{activeFilters.length}
+				</span>
+			{/if}
+		</button>
+	</div>
+
+	{#if activeFilters.length > 0}
+		<div class="mb-3 flex flex-wrap items-center gap-1.5">
+			{#each activeFilters as filter (filter.key)}
 				<button
 					type="button"
-					onclick={resetFilters}
-					class="press h-7 rounded-full px-2 text-[11px] font-medium text-label-3 hover:text-label"
+					onclick={() => clearFilter(filter.key)}
+					class="press inline-flex h-7 items-center gap-1 rounded-full bg-fill-2 pr-1.5 pl-2.5 text-[11px] font-medium text-label"
+					aria-label={`移除筛选 ${filter.label}`}
 				>
-					清除全部
+					{filter.label}
+					<X size={11} weight="bold" aria-hidden="true" />
 				</button>
-			</div>
-		{/if}
+			{/each}
+			<button
+				type="button"
+				onclick={resetFilters}
+				class="press h-7 rounded-full px-2 text-[11px] font-medium text-label-3 hover:text-label"
+			>
+				清除全部
+			</button>
+		</div>
 	{/if}
 
 	{#if kind === 'anime'}
-		<AnimeDiscover />
+		<AnimeDiscover sort={animeSort} {tag} {score} {year} onReset={resetFilters} />
 	{:else if failed}
 		<EmptyState
 			icon={Compass}
@@ -628,146 +769,172 @@
 		{/if}
 	{/if}
 
-	{#if kind !== 'anime'}
-		<button
-			type="button"
-			onclick={scrollToTop}
-			aria-label="回到顶部"
-			title="回到顶部"
-			data-visible={showScrollTop}
-			inert={!showScrollTop}
-			class="scroll-top press glass grid size-11 place-items-center rounded-full text-label-2 hover:text-label"
-		>
-			<ArrowUp size={17} weight="bold" aria-hidden="true" />
-		</button>
-	{/if}
+	<button
+		type="button"
+		onclick={scrollToTop}
+		aria-label="回到顶部"
+		title="回到顶部"
+		data-visible={showScrollTop}
+		inert={!showScrollTop}
+		class="scroll-top press glass grid size-11 place-items-center rounded-full text-label-2 hover:text-label"
+	>
+		<ArrowUp size={17} weight="bold" aria-hidden="true" />
+	</button>
 </div>
 
 <VideoSourceOverlay item={selected} bind:open={overlayOpen} />
 
-{#if kind !== 'anime'}
-	<dialog
-		bind:this={filterDialog}
-		data-sheet="bottom"
-		closedby="any"
-		aria-label="筛选"
-		onclose={() => (filtersOpen = false)}
-		class="m-0 mt-auto max-h-[calc(var(--app-h)*0.86)] w-full max-w-none lg:m-auto lg:w-[min(32rem,calc(var(--app-w)-3rem))]"
+<dialog
+	bind:this={filterDialog}
+	data-sheet="bottom"
+	closedby="any"
+	aria-label="筛选"
+	onclose={() => (filtersOpen = false)}
+	class="m-0 mt-auto max-h-[calc(var(--app-h)*0.86)] w-full max-w-none lg:m-auto lg:w-[min(32rem,calc(var(--app-w)-3rem))]"
+>
+	<div
+		class="flex max-h-[calc(var(--app-h)*0.86)] flex-col overflow-hidden rounded-t-[20px] border-t border-sep bg-elev text-label shadow-float lg:max-h-[min(38rem,calc(var(--app-h)-4rem))] lg:rounded-[16px] lg:border"
 	>
+		<header class="flex items-center justify-between gap-3 px-5 pt-4 pb-3">
+			<h2 class="text-headline text-label">筛选</h2>
+			<div class="flex items-center gap-2">
+				<button
+					type="button"
+					onclick={resetFilters}
+					class="press h-8 rounded-full px-3 text-[12.5px] font-medium text-label-2 hover:text-label"
+				>
+					重置
+				</button>
+				<button
+					type="button"
+					onclick={() => (filtersOpen = false)}
+					class="press h-8 rounded-full bg-accent px-4 text-[12.5px] font-semibold text-accent-label"
+				>
+					完成
+				</button>
+			</div>
+		</header>
+
 		<div
-			class="flex max-h-[calc(var(--app-h)*0.86)] flex-col overflow-hidden rounded-t-[20px] border-t border-sep bg-elev text-label shadow-float lg:max-h-[min(38rem,calc(var(--app-h)-4rem))] lg:rounded-[16px] lg:border"
+			class="custom-scroll min-h-0 flex-1 overflow-y-auto px-5 pt-1 pb-[max(1.25rem,var(--safe-bottom))]"
 		>
-			<header class="flex items-center justify-between gap-3 px-5 pt-4 pb-3">
-				<h2 class="text-headline text-label">筛选</h2>
-				<div class="flex items-center gap-2">
-					<button
-						type="button"
-						onclick={resetFilters}
-						class="press h-8 rounded-full px-3 text-[12.5px] font-medium text-label-2 hover:text-label"
-					>
-						重置
-					</button>
-					<button
-						type="button"
-						onclick={() => (filtersOpen = false)}
-						class="press h-8 rounded-full bg-accent px-4 text-[12.5px] font-semibold text-accent-label"
-					>
-						完成
-					</button>
-				</div>
-			</header>
-
-			<div
-				class="custom-scroll min-h-0 flex-1 overflow-y-auto px-5 pt-1 pb-[max(1.25rem,var(--safe-bottom))]"
-			>
-				{#if hasSidebar && pinsStore.items.length > 0}
-					<fieldset class="mb-5">
-						<legend class="mb-2 text-caption font-medium text-label-2">已固定</legend>
-						<ul class="space-y-1.5">
-							{#each pinsStore.items as pin (pin.id)}
-								<li class="flex items-center gap-1 rounded-full bg-fill-2 pr-1 pl-1">
-									<button
-										type="button"
-										onclick={() => applyQuery(pin.query)}
-										class="press h-9 flex-1 truncate rounded-full px-3 text-left text-[12.5px] font-medium text-label"
-									>
-										{pin.label}
-									</button>
-									<button
-										type="button"
-										onclick={() => pinsStore.remove(pin.id)}
-										aria-label={`取消固定 ${pin.label}`}
-										class="press grid size-8 place-items-center rounded-full text-label-3 hover:bg-fill-3 hover:text-label"
-									>
-										<X size={12} weight="bold" aria-hidden="true" />
-									</button>
-								</li>
-							{/each}
-						</ul>
-					</fieldset>
-				{/if}
-
+			{#if hasSidebar && pinsStore.items.length > 0}
 				<fieldset class="mb-5">
-					<legend class="mb-2 text-caption font-medium text-label-2">
-						{kind === 'tv' ? '剧集分类' : '类型'}
-					</legend>
+					<legend class="mb-2 text-caption font-medium text-label-2">已固定</legend>
+					<ul class="space-y-1.5">
+						{#each pinsStore.items as pin (pin.id)}
+							<li class="flex items-center gap-1 rounded-full bg-fill-2 pr-1 pl-1">
+								<button
+									type="button"
+									onclick={() => applyQuery(pin.query)}
+									class="press h-9 flex-1 truncate rounded-full px-3 text-left text-[12.5px] font-medium text-label"
+								>
+									{pin.label}
+								</button>
+								<button
+									type="button"
+									onclick={() => pinsStore.remove(pin.id)}
+									aria-label={`取消固定 ${pin.label}`}
+									class="press grid size-8 place-items-center rounded-full text-label-3 hover:bg-fill-3 hover:text-label"
+								>
+									<X size={12} weight="bold" aria-hidden="true" />
+								</button>
+							</li>
+						{/each}
+					</ul>
+				</fieldset>
+			{/if}
+
+			<fieldset class="mb-5">
+				<legend class="mb-2 text-caption font-medium text-label-2">
+					{kind === 'tv' ? '剧集分类' : kind === 'anime' ? '标签' : '类型'}
+				</legend>
+				<div class="flex flex-wrap gap-1.5">
+					{#each sheetChoices as item (item.value)}
+						<Chip
+							size="md"
+							selected={kind === 'anime' ? tag === item.value : genre === item.value}
+							onclick={() =>
+								kind === 'anime' ? apply({ tag: item.value }) : apply({ genre: item.value })}
+						>
+							{item.label}
+						</Chip>
+					{/each}
+				</div>
+			</fieldset>
+
+			{#if kind === 'movie'}
+				<fieldset class="mb-5">
+					<legend class="mb-2 text-caption font-medium text-label-2">地区</legend>
 					<div class="flex flex-wrap gap-1.5">
-						<Chip size="md" selected={genre === ''} onclick={() => apply({ genre: '' })}>全部</Chip>
-						{#each genreChoices as item (item)}
-							<Chip size="md" selected={genre === item} onclick={() => apply({ genre: item })}>
+						<Chip size="md" selected={country === ''} onclick={() => apply({ country: '' })}>
+							全部
+						</Chip>
+						{#each countries as item (item)}
+							<Chip size="md" selected={country === item} onclick={() => apply({ country: item })}>
 								{item}
 							</Chip>
 						{/each}
 					</div>
 				</fieldset>
 
-				{#if kind === 'movie'}
-					<fieldset class="mb-5">
-						<legend class="mb-2 text-caption font-medium text-label-2">地区</legend>
-						<div class="flex flex-wrap gap-1.5">
-							<Chip size="md" selected={country === ''} onclick={() => apply({ country: '' })}>
-								全部
+				<fieldset>
+					<legend class="mb-2 text-caption font-medium text-label-2">评分</legend>
+					<div class="flex flex-wrap gap-1.5">
+						{#each ranges as item (item.value)}
+							<Chip
+								size="md"
+								selected={range === item.value}
+								onclick={() => apply({ range: item.value })}
+							>
+								{item.label}
 							</Chip>
-							{#each countries as item (item)}
-								<Chip
-									size="md"
-									selected={country === item}
-									onclick={() => apply({ country: item })}
-								>
-									{item}
-								</Chip>
-							{/each}
-						</div>
-					</fieldset>
+						{/each}
+					</div>
+				</fieldset>
+			{:else if kind === 'anime'}
+				<fieldset class="mb-5">
+					<legend class="mb-2 text-caption font-medium text-label-2">评分</legend>
+					<div class="flex flex-wrap gap-1.5">
+						{#each animeScoreOptions as item (item.value)}
+							<Chip
+								size="md"
+								selected={score === item.value}
+								onclick={() => apply({ score: item.value })}
+							>
+								{item.label}
+							</Chip>
+						{/each}
+					</div>
+				</fieldset>
 
-					<fieldset>
-						<legend class="mb-2 text-caption font-medium text-label-2">评分</legend>
-						<div class="flex flex-wrap gap-1.5">
-							{#each ranges as item (item.value)}
-								<Chip
-									size="md"
-									selected={range === item.value}
-									onclick={() => apply({ range: item.value })}
-								>
-									{item.label}
-								</Chip>
-							{/each}
-						</div>
-					</fieldset>
-				{/if}
+				<fieldset>
+					<legend class="mb-2 text-caption font-medium text-label-2">年份</legend>
+					<div class="flex flex-wrap gap-1.5">
+						{#each animeYearOptions as item (item.value)}
+							<Chip
+								size="md"
+								selected={year === item.value}
+								onclick={() => apply({ year: item.value })}
+							>
+								{item.label}
+							</Chip>
+						{/each}
+					</div>
+				</fieldset>
+			{/if}
 
-				<button
-					type="button"
-					onclick={togglePin}
-					aria-pressed={pinned}
-					class="press mt-6 inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[10px] border text-[12.5px] font-medium transition-colors {pinned
-						? 'border-transparent bg-accent-soft text-accent-text'
-						: 'border-sep bg-fill/60 text-label-2'}"
-				>
-					<PushPin size={14} weight={pinned ? 'fill' : 'regular'} aria-hidden="true" />
-					{pinned ? '已固定这组筛选' : '固定这组筛选'}
-				</button>
-			</div>
+			<button
+				type="button"
+				onclick={togglePin}
+				aria-pressed={pinned}
+				class="press mt-6 inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[10px] border text-[12.5px] font-medium transition-colors {pinned
+					? 'border-transparent bg-accent-soft text-accent-text'
+					: 'border-sep bg-fill/60 text-label-2'}"
+			>
+				<PushPin size={14} weight={pinned ? 'fill' : 'regular'} aria-hidden="true" />
+				{pinned ? '已固定这组筛选' : '固定这组筛选'}
+			</button>
 		</div>
-	</dialog>
-{/if}
+	</div>
+</dialog>

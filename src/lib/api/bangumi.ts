@@ -365,6 +365,13 @@ interface PreviewRequest {
 	/** Sent as the JSON body (only the `POST` search endpoint takes one). */
 	body?: Record<string, unknown>;
 	expect: PayloadCheck;
+	/** Skip anything the browser would reuse for this request. */
+	refresh?: boolean;
+}
+
+/** A manual refresh: skip the cached copy, store the fresh one. */
+export interface RefreshOptions {
+	refresh?: boolean;
 }
 
 /**
@@ -379,7 +386,10 @@ async function previewJson(url: string, init: PreviewRequest): Promise<unknown> 
 	const response = await fetch(`/api/proxy?url=${encodeURIComponent(url)}`, {
 		method,
 		headers: init.body ? { 'Content-Type': 'application/json' } : undefined,
-		body: init.body ? JSON.stringify(init.body) : undefined
+		body: init.body ? JSON.stringify(init.body) : undefined,
+		/* Nothing on this path keeps an answer, so the only copy a refresh has to
+		   avoid is the browser's own HTTP cache. */
+		cache: init.refresh ? 'no-store' : 'default'
 	});
 
 	if (!response.ok) {
@@ -405,10 +415,15 @@ const hasCalendar: PayloadCheck = (data) => {
 /* The mirror answers a bare array, or the trending envelope when it is older. */
 const hasMirrorList: PayloadCheck = (data) => Array.isArray(data) || hasSubjectList(data);
 
-async function previewTrending(limit: number, offset: number): Promise<BangumiSubject[]> {
+async function previewTrending(
+	limit: number,
+	offset: number,
+	refresh = false
+): Promise<BangumiSubject[]> {
 	try {
 		const data = await previewJson(`${TRENDING_URL}?type=2&limit=${limit}&offset=${offset}`, {
-			expect: hasSubjectList
+			expect: hasSubjectList,
+			refresh
 		});
 		/* An empty page is a real answer (offset past the end), not a failure. */
 		const subjects = subjectsOf(asRecord(data)?.data);
@@ -418,17 +433,18 @@ async function previewTrending(limit: number, offset: number): Promise<BangumiSu
 	}
 
 	const mirror = await previewJson(`${MIRROR_POPULAR_URL}?limit=${limit}&offset=${offset}`, {
-		expect: hasMirrorList
+		expect: hasMirrorList,
+		refresh
 	});
 	const subjects = Array.isArray(mirror) ? subjectsOf(mirror) : subjectsOf(asRecord(mirror)?.data);
 	if (!subjects) throw new BangumiError('番剧列表格式异常', 'payload');
 	return subjects;
 }
 
-async function previewCalendar(): Promise<
-	{ weekday: number; label: string; items: BangumiSubject[] }[]
-> {
-	const data = await previewJson(CALENDAR_URL, { expect: hasCalendar });
+async function previewCalendar(
+	refresh = false
+): Promise<{ weekday: number; label: string; items: BangumiSubject[] }[]> {
+	const data = await previewJson(CALENDAR_URL, { expect: hasCalendar, refresh });
 	const record = asRecord(data);
 	if (!record) throw new BangumiError('番剧放送表格式异常', 'payload');
 
@@ -451,6 +467,7 @@ async function previewSearch(opts: {
 	year?: number;
 	limit: number;
 	offset: number;
+	refresh?: boolean;
 }): Promise<BangumiSubject[]> {
 	const tag = opts.tag?.trim() ?? '';
 
@@ -477,15 +494,16 @@ async function previewSearch(opts: {
 	const data = await previewJson(`${SEARCH_URL}?limit=${opts.limit}&offset=${opts.offset}`, {
 		method: 'POST',
 		body,
-		expect: hasSubjectList
+		expect: hasSubjectList,
+		refresh: opts.refresh === true
 	});
 	const subjects = subjectsOf(asRecord(data)?.data);
 	if (!subjects) throw new BangumiError('番剧搜索格式异常', 'payload');
 	return subjects;
 }
 
-async function previewSubject(id: number): Promise<BangumiSubject> {
-	const data = await previewJson(`${SUBJECT_URL}/${id}`, { expect: hasSubjectObject });
+async function previewSubject(id: number, refresh = false): Promise<BangumiSubject> {
+	const data = await previewJson(`${SUBJECT_URL}/${id}`, { expect: hasSubjectObject, refresh });
 
 	const subject = normalizeSubject(data);
 	if (!subject) throw new BangumiError('未找到该番剧', 'empty');
@@ -500,39 +518,46 @@ async function previewSubject(id: number): Promise<BangumiSubject> {
  * The trending grid. Rust asks `next.bgm.tv` first and falls back to the Kazumi
  * mirror, so the caller only ever sees one list or one typed failure.
  */
-export async function getTrending({
-	limit = 24,
-	offset = 0
-}: { limit?: number; offset?: number } = {}): Promise<BangumiSubject[]> {
-	if (!isTauri()) return withRetries(() => previewTrending(limit, offset));
-	return withRetries(() => callRust<BangumiSubject[]>('bangumi_trending', { limit, offset }));
-}
-
-/** The weekly schedule, always seven rows, empty ones included. */
-export async function getCalendar(): Promise<
-	{ weekday: number; label: string; items: BangumiSubject[] }[]
-> {
-	if (!isTauri()) return withRetries(() => previewCalendar());
+export async function getTrending(
+	{ limit = 24, offset = 0 }: { limit?: number; offset?: number } = {},
+	{ refresh = false }: RefreshOptions = {}
+): Promise<BangumiSubject[]> {
+	if (!isTauri()) return withRetries(() => previewTrending(limit, offset, refresh));
 	return withRetries(() =>
-		callRust<{ weekday: number; label: string; items: BangumiSubject[] }[]>('bangumi_calendar')
+		callRust<BangumiSubject[]>('bangumi_trending', { limit, offset, refresh })
 	);
 }
 
-export async function searchSubjects(opts: {
-	keyword?: string;
-	sort?: BangumiSort;
-	tag?: string;
-	scoreMin?: number;
-	year?: number;
-	limit?: number;
-	offset?: number;
-}): Promise<BangumiSubject[]> {
+/** The weekly schedule, always seven rows, empty ones included. */
+export async function getCalendar({ refresh = false }: RefreshOptions = {}): Promise<
+	{ weekday: number; label: string; items: BangumiSubject[] }[]
+> {
+	if (!isTauri()) return withRetries(() => previewCalendar(refresh));
+	return withRetries(() =>
+		callRust<{ weekday: number; label: string; items: BangumiSubject[] }[]>('bangumi_calendar', {
+			refresh
+		})
+	);
+}
+
+export async function searchSubjects(
+	opts: {
+		keyword?: string;
+		sort?: BangumiSort;
+		tag?: string;
+		scoreMin?: number;
+		year?: number;
+		limit?: number;
+		offset?: number;
+	},
+	{ refresh = false }: RefreshOptions = {}
+): Promise<BangumiSubject[]> {
 	const limit = opts.limit ?? 20;
 	const offset = opts.offset ?? 0;
 	const tag = opts.tag?.trim() ?? '';
 
 	if (!isTauri()) {
-		return withRetries(() => previewSearch({ ...opts, limit, offset, tag }));
+		return withRetries(() => previewSearch({ ...opts, limit, offset, tag, refresh }));
 	}
 
 	/* `0` is how "no minimum" travels: the backend leaves a zero filter out of
@@ -548,13 +573,17 @@ export async function searchSubjects(opts: {
 			scoreMin,
 			year,
 			limit,
-			offset
+			offset,
+			refresh
 		})
 	);
 }
 
 /** One entry, for the detail sheet. */
-export async function getSubject(id: number): Promise<BangumiSubject> {
-	if (!isTauri()) return withRetries(() => previewSubject(id));
-	return withRetries(() => callRust<BangumiSubject>('bangumi_subject', { id }));
+export async function getSubject(
+	id: number,
+	{ refresh = false }: RefreshOptions = {}
+): Promise<BangumiSubject> {
+	if (!isTauri()) return withRetries(() => previewSubject(id, refresh));
+	return withRetries(() => callRust<BangumiSubject>('bangumi_subject', { id, refresh }));
 }

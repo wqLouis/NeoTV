@@ -420,33 +420,12 @@
 				</div>
 			{/if}
 
+			<!--
+				One control, not three. 选集 and 下载本集 both live inside the
+				settings sheet (it already lists 线路 and 选集), so a row of chips
+				here would only repeat the same panel three times.
+			-->
 			<div class="pointer-events-auto ml-auto flex items-center gap-2">
-				{#if onDownload}
-					<button
-						type="button"
-						class={chip}
-						aria-label={downloadStarted ? '本集已加入下载，打开下载列表' : '下载本集'}
-						title={downloadStarted ? '已加入下载' : '下载本集'}
-						onclick={onDownload}
-					>
-						{#if downloadStarted}
-							<Check class="{icon} text-accent" weight="bold" aria-hidden="true" />
-						{:else}
-							<DownloadSimple class={icon} weight="bold" aria-hidden="true" />
-						{/if}
-					</button>
-				{/if}
-				{#if hasEpisodes}
-					<button
-						type="button"
-						class={chip}
-						aria-label="选集"
-						aria-haspopup="dialog"
-						onclick={() => onOpenEpisodes?.()}
-					>
-						<ListDashes class={icon} weight="bold" aria-hidden="true" />
-					</button>
-				{/if}
 				<button
 					type="button"
 					class={chip}

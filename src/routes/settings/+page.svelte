@@ -262,6 +262,21 @@
 				{/snippet}
 			</SettingsRow>
 		{/if}
+		<SettingsRow label="画面" description="适应不裁边，裁切裁边，拉伸变形">
+			{#snippet trailing()}
+				<SegmentedControl
+					options={[
+						{ value: 'contain' as const, label: '适应' },
+						{ value: 'cover' as const, label: '裁切' },
+						{ value: 'fill' as const, label: '拉伸' }
+					]}
+					value={settingsStore.fit}
+					onchange={(value) => settingsStore.setFit(value)}
+					size="sm"
+					label="画面"
+				/>
+			{/snippet}
+		</SettingsRow>
 		<SettingsRow label="广告过滤" description="播放列表中的广告片段会被跳过">
 			{#snippet trailing()}
 				<Switch

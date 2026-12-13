@@ -36,13 +36,20 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     linux_gpu::prepare();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(logger())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_os::init())
-        .plugin(tauri_plugin_notification::init())
-        // The anime mod splices its own commands into this list; see
-        // `mods::anime::commands::handler_commands!`.
+        .plugin(tauri_plugin_notification::init());
+
+    // The Android probe's headless WebView. Registered only where it exists; on
+    // desktop the sniffer opens a hidden window of its own instead.
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(mods::anime::probe_mobile::plugin());
+
+    // The anime mod splices its own commands into this list; see
+    // `mods::anime::commands::handler_commands!`.
+    builder
         .invoke_handler(mods::anime::handler_commands!(
             commands::make_http_request,
             commands::fetch_url,

@@ -84,24 +84,63 @@ impl CacheEntry {
         std::str::from_utf8(&self.data).ok()
     }
 
-    /// Lifetime left before the entry goes stale, if any.
+    /// Whether the entry never goes stale on its own.
+    ///
+    /// `ttl_secs == 0` is the sentinel for "no expiry": the entry may leave the
+    /// cache only when the disk tier is full and the prune pass picks it, which
+    /// is what assets (posters, covers) want — they are content-addressed, so a
+    /// clock cannot make them wrong.
+    fn is_immortal(&self) -> bool {
+        self.ttl_secs == 0
+    }
+
+    /// Lifetime left before the entry goes stale. `0` means unlimited, so an
+    /// immortal entry never reports a deadline; a `None` therefore means either
+    /// "no deadline" or "already stale", which [`Self::is_fresh`] separates.
     fn remaining_ttl(&self, now: u64) -> Option<u64> {
+        if self.is_immortal() {
+            return None;
+        }
+
         let expires_at = self.cached_at.saturating_add(self.ttl_secs);
         (expires_at > now).then(|| expires_at - now)
     }
 
+    /// Whether the entry may still be served at `now`.
+    fn is_fresh(&self, now: u64) -> bool {
+        self.is_immortal() || self.remaining_ttl(now).is_some()
+    }
+
     /// Keeps only the lifetime that is left, or `None` once the entry is stale.
+    ///
+    /// An immortal entry stays immortal whatever its `cached_at`: a zero TTL is
+    /// a flag, not an age, so it must never be rewritten into a counted-down
+    /// lifetime.
     fn refreshed(self, now: u64) -> Option<Self> {
-        Some(Self {
-            ttl_secs: self.remaining_ttl(now)?,
-            ..self
-        })
+        if !self.is_fresh(now) {
+            return None;
+        }
+
+        if self.is_immortal() {
+            return Some(self);
+        }
+
+        self.remaining_ttl(now)
+            .map(|ttl_secs| Self { ttl_secs, ..self })
     }
 }
 
 /// Per-entry TTL: the lifetime travels with the value, so one cache can serve
 /// callers that need different lifetimes.
 struct EntryExpiry;
+
+impl EntryExpiry {
+    /// `None` tells moka "no expiry", which is how a zero TTL stays in memory
+    /// until the byte budget evicts it.
+    fn lifetime(value: &CacheEntry) -> Option<Duration> {
+        (value.ttl_secs > 0).then(|| Duration::from_secs(value.ttl_secs))
+    }
+}
 
 impl Expiry<String, Arc<CacheEntry>> for EntryExpiry {
     fn expire_after_create(
@@ -110,7 +149,7 @@ impl Expiry<String, Arc<CacheEntry>> for EntryExpiry {
         value: &Arc<CacheEntry>,
         _created_at: Instant,
     ) -> Option<Duration> {
-        Some(Duration::from_secs(value.ttl_secs.max(1)))
+        Self::lifetime(value)
     }
 
     fn expire_after_update(
@@ -120,7 +159,7 @@ impl Expiry<String, Arc<CacheEntry>> for EntryExpiry {
         _updated_at: Instant,
         _current: Option<Duration>,
     ) -> Option<Duration> {
-        Some(Duration::from_secs(value.ttl_secs.max(1)))
+        Self::lifetime(value)
     }
 }
 
@@ -156,8 +195,13 @@ fn cache_dir() -> PathBuf {
 
 /// File name for a URL: the SHA-256 digest keeps names short and safe.
 fn file_for(url: &str) -> PathBuf {
+    file_in(&cache_dir(), url)
+}
+
+/// [`file_for`] against an explicit directory, so tests stay off the real one.
+fn file_in(dir: &Path, url: &str) -> PathBuf {
     let digest = Sha256::digest(url.as_bytes());
-    cache_dir().join(format!("{}.{DISK_EXTENSION}", hex::encode(digest)))
+    dir.join(format!("{}.{DISK_EXTENSION}", hex::encode(digest)))
 }
 
 // ---------------------------------------------------------------------------
@@ -202,7 +246,8 @@ pub async fn get(url: &str) -> Option<Arc<CacheEntry>> {
     Some(entry)
 }
 
-/// Stores a response in both tiers. `ttl_secs` is the entry's lifetime.
+/// Stores a response in both tiers. `ttl_secs` is the entry's lifetime, and `0`
+/// means it has none: such an entry is only ever evicted for space.
 pub async fn set(url: &str, data: Bytes, content_type: String, ttl_secs: u64) {
     debug!(
         "Caching {url} ({} bytes, ttl {ttl_secs}s, {content_type})",
@@ -229,7 +274,14 @@ pub async fn set(url: &str, data: Bytes, content_type: String, ttl_secs: u64) {
 }
 
 async fn read_from_disk(url: &str) -> Option<Arc<CacheEntry>> {
-    let path = file_for(url);
+    read_from_disk_in(&cache_dir(), url).await
+}
+
+/// Disk lookup. A hit stamps the file's modification time with "now", because
+/// the prune pass reads its eviction order from that stamp: what decides which
+/// file goes first is the entry's last use, not the moment it was written.
+async fn read_from_disk_in(dir: &Path, url: &str) -> Option<Arc<CacheEntry>> {
+    let path = file_in(dir, url);
     let bytes = tokio::fs::read(&path).await.ok()?;
 
     let disk: CacheEntry = match rmp_serde::from_slice(&bytes) {
@@ -241,12 +293,29 @@ async fn read_from_disk(url: &str) -> Option<Arc<CacheEntry>> {
         }
     };
 
-    if let Some(entry) = disk.refreshed(now_secs()) {
-        return Some(Arc::new(entry));
-    }
+    let Some(entry) = disk.refreshed(now_secs()) else {
+        let _ = tokio::fs::remove_file(&path).await;
+        return None;
+    };
 
-    let _ = tokio::fs::remove_file(&path).await;
-    None
+    touch(&path);
+    Some(Arc::new(entry))
+}
+
+/// Records a use of `path` by moving its modification time to now. Failure is
+/// harmless: the file keeps its old stamp and is pruned a little sooner.
+fn touch(path: &Path) {
+    let touched = std::fs::File::options()
+        .write(true)
+        .open(path)
+        /* A read-only file cannot be opened for writing, but its stamp may still
+        be settable through a read handle. */
+        .or_else(|_| std::fs::File::open(path))
+        .and_then(|file| file.set_modified(SystemTime::now()));
+
+    if let Err(err) = touched {
+        debug!("Cannot touch {}: {err}", path.display());
+    }
 }
 
 async fn write_to_disk(entry: &CacheEntry) -> Result<(), AppError> {
@@ -266,7 +335,8 @@ async fn write_to_disk(entry: &CacheEntry) -> Result<(), AppError> {
 /// Trims the disk tier when the byte cap is reached.
 ///
 /// The first call always scans: the files left by an earlier run are not in this
-/// process' counter, so only a scan can tell how much is really there.
+/// process' counter, so only a scan can tell how much is really there. After
+/// that a pass runs only while the estimate is over [`MAX_DISK_BYTES`].
 async fn prune_if_needed() {
     let guess = DISK_BYTES.load(Ordering::Relaxed);
     let first = PRUNED_ONCE.load(Ordering::Relaxed) == 0;
@@ -287,16 +357,33 @@ async fn prune_if_needed() {
     prune_disk().await;
 }
 
-/// Deletes the oldest entries until the disk tier fits its target.
+/// Deletes entries, oldest last use first, until the disk tier fits its target.
 ///
-/// Age comes from the file's modification time, which is its write time; stale
-/// entries are dropped lazily when they are read or when the app starts, so this
-/// pass only has to answer "which files may go".
+/// Policy, in full:
+///
+/// * Eviction order is least-recently-*used* first. A disk hit moves the file's
+///   modification time to now (see [`read_from_disk_in`]), so that stamp is the
+///   entry's last use rather than the moment it was written.
+/// * Deletion stops as soon as the total fits [`PRUNE_TARGET_BYTES`], not
+///   [`MAX_DISK_BYTES`]: the headroom is what keeps the next inserts from
+///   paying for another scan.
+/// * TTL is not consulted here. A file whose lifetime is still live may be
+///   evicted when space demands it, and one that has already expired is evicted
+///   like any other — stale files do not pile up waiting for this pass, because
+///   reads and [`load_from_disk`] reap them.
+/// * Immortal entries (`ttl_secs == 0`, the assets) are only ever removed here,
+///   under the same ordering as everything else: size pressure is the one thing
+///   that can expire them.
 async fn prune_disk() {
-    let dir = cache_dir();
-    let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
-        DISK_BYTES.store(0, Ordering::Relaxed);
-        return;
+    let remaining = prune_disk_in(&cache_dir(), PRUNE_TARGET_BYTES).await;
+    DISK_BYTES.store(remaining, Ordering::Relaxed);
+}
+
+/// [`prune_disk`] against an explicit directory and target, returning the bytes
+/// left behind. Tests use it to stay off the real cache directory.
+async fn prune_disk_in(dir: &Path, target: u64) -> u64 {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return 0;
     };
 
     let mut files: Vec<(u64, u64, PathBuf)> = Vec::new();
@@ -322,32 +409,33 @@ async fn prune_disk() {
         }
 
         total += size;
-        let written_at = metadata
+        /* The stamp is the last use, not the write: a disk hit refreshes it. */
+        let last_used = metadata
             .modified()
             .ok()
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |age| age.as_secs());
-        files.push((written_at, size, path));
+        files.push((last_used, size, path));
     }
 
-    for path in plan_prune(&mut files, total, PRUNE_TARGET_BYTES) {
+    for path in plan_prune(&mut files, total, target) {
         let _ = tokio::fs::remove_file(&path).await;
         debug!("Pruned {}", path.display());
     }
 
-    let (pruned_count, pruned_size) = disk_usage().await;
+    let (pruned_count, pruned_size) = disk_usage_in(dir).await;
     info!("Disk cache holds {pruned_count} entries ({pruned_size} bytes)");
-    DISK_BYTES.store(pruned_size as u64, Ordering::Relaxed);
+    pruned_size as u64
 }
 
-/// Decides which files a prune pass deletes: the oldest first, until the total
-/// fits `target`. Returns the paths to remove.
+/// Decides which files a prune pass deletes: the least recently used first,
+/// until the total fits `target`. Returns the paths to remove.
 fn plan_prune(files: &mut [(u64, u64, PathBuf)], total: u64, target: u64) -> Vec<PathBuf> {
     if total <= target {
         return Vec::new();
     }
 
-    files.sort_by_key(|(written_at, _, _)| *written_at);
+    files.sort_by_key(|(last_used, _, _)| *last_used);
 
     let mut remaining = total;
     let mut doomed = Vec::new();
@@ -364,6 +452,10 @@ fn plan_prune(files: &mut [(u64, u64, PathBuf)], total: u64, target: u64) -> Vec
 }
 
 /// Warms the memory tier from disk. Called once at startup.
+///
+/// Files whose lifetime has run out are deleted here; entries with no lifetime
+/// (assets) are kept however old they are. What survives is summed into
+/// [`DISK_BYTES`], so the first insert does not start from a zero estimate.
 pub async fn load_from_disk() {
     let dir = cache_dir();
     if !dir.exists() {
@@ -380,6 +472,7 @@ pub async fn load_from_disk() {
 
     let now = now_secs();
     let (mut loaded, mut removed) = (0usize, 0usize);
+    let mut loaded_bytes = 0u64;
 
     while let Ok(Some(item)) = entries.next_entry().await {
         let path = item.path();
@@ -400,13 +493,21 @@ pub async fn load_from_disk() {
             continue;
         };
 
+        loaded_bytes += tokio::fs::metadata(&path)
+            .await
+            .map_or(0, |metadata| metadata.len());
+
         MEMORY.insert(entry.url.clone(), Arc::new(entry));
         loaded += 1;
     }
 
+    /* A full scan is authoritative for what is left on disk. */
+    DISK_BYTES.store(loaded_bytes, Ordering::Relaxed);
     info!("Restored {loaded} cache entries from disk ({removed} stale files removed)");
 }
 
+/// Reads one file back, keeping only the lifetime it has left. An entry with no
+/// lifetime never goes stale, so a `cached_at` in the past cannot drop it.
 async fn load_entry(path: &Path, now: u64) -> Option<CacheEntry> {
     let bytes = tokio::fs::read(path).await.ok()?;
     let disk: CacheEntry = rmp_serde::from_slice(&bytes).ok()?;
@@ -458,7 +559,11 @@ pub async fn stats() -> CacheStats {
 }
 
 async fn disk_usage() -> (usize, usize) {
-    let Ok(mut entries) = tokio::fs::read_dir(cache_dir()).await else {
+    disk_usage_in(&cache_dir()).await
+}
+
+async fn disk_usage_in(dir: &Path) -> (usize, usize) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
         return (0, 0);
     };
 
@@ -521,9 +626,12 @@ pub async fn clear_all() {
 mod tests {
     use super::*;
 
-    fn file(written_at: u64, size: u64, name: &str) -> (u64, u64, PathBuf) {
+    use tempfile::tempdir;
+
+    /// A prune candidate: last-use stamp, size, path.
+    fn file(last_used: u64, size: u64, name: &str) -> (u64, u64, PathBuf) {
         (
-            written_at,
+            last_used,
             size,
             PathBuf::from(format!("/cache/{name}.{DISK_EXTENSION}")),
         )
@@ -536,7 +644,7 @@ mod tests {
     }
 
     #[test]
-    fn pruning_takes_the_oldest_files_first_until_it_fits() {
+    fn pruning_takes_the_least_recently_used_files_first_until_it_fits() {
         let mut files = vec![
             file(30, 400, "newest"),
             file(10, 400, "oldest"),
@@ -575,13 +683,137 @@ mod tests {
     }
 
     fn entry(url: &str) -> CacheEntry {
+        entry_with_ttl(url, 50, 100)
+    }
+
+    /// An entry with an explicit lifetime: `0` is the "never expires" sentinel.
+    fn entry_with_ttl(url: &str, ttl_secs: u64, cached_at: u64) -> CacheEntry {
         CacheEntry::new(
             url,
             Bytes::from_static(b"x"),
             "text/plain".to_owned(),
-            50,
-            100,
+            ttl_secs,
+            cached_at,
         )
+    }
+
+    fn set_modified(path: &Path, secs: u64) {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    fn modified_secs(path: &Path) -> u64 {
+        std::fs::metadata(path)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    #[test]
+    fn refreshing_keeps_a_zero_ttl_at_zero() {
+        let immortal = entry_with_ttl("https://example.com/poster.jpg", 0, 100)
+            .refreshed(1_000_000)
+            .unwrap();
+
+        assert_eq!(immortal.ttl_secs, 0);
+        assert_eq!(immortal.cached_at, 100);
+        /* `None` here means "no deadline", not "stale" — `is_fresh` separates
+        the two, and an immortal entry is fresh at any later time. */
+        assert_eq!(immortal.remaining_ttl(u64::MAX), None);
+        assert!(immortal.is_fresh(u64::MAX));
+    }
+
+    #[tokio::test]
+    async fn an_entry_with_no_lifetime_survives_a_reload_however_old() {
+        let dir = tempdir().unwrap();
+        let url = "https://example.com/poster.jpg";
+        let path = file_in(dir.path(), url);
+
+        /* Cached ten years ago, with no lifetime. */
+        let immortal = entry_with_ttl(url, 0, 100);
+        std::fs::write(&path, rmp_serde::to_vec(&immortal).unwrap()).unwrap();
+
+        let now = 100 + 10 * 365 * 86_400;
+        let reloaded = load_entry(&path, now).await.unwrap();
+        assert_eq!(reloaded.ttl_secs, 0);
+        assert_eq!(reloaded.cached_at, 100);
+        assert_eq!(reloaded.data, immortal.data);
+
+        /* The disk tier serves it and leaves the file in place. */
+        let hit = read_from_disk_in(dir.path(), url).await.unwrap();
+        assert_eq!(hit.data, immortal.data);
+        assert!(path.exists());
+
+        /* The same file with a lifetime would have been reaped and deleted. */
+        let expiring = entry_with_ttl(url, 60, 100);
+        std::fs::write(&path, rmp_serde::to_vec(&expiring).unwrap()).unwrap();
+        assert!(load_entry(&path, now).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_disk_hit_moves_an_entry_to_the_back_of_the_prune_queue() {
+        let dir = tempdir().unwrap();
+        let urls = [
+            "https://example.com/a",
+            "https://example.com/b",
+            "https://example.com/c",
+        ];
+
+        /* Three same-sized entries, written one after the other. `a` is the
+        least recently used file on disk before the hit below. */
+        for (url, stamp) in urls.iter().zip([1_000u64, 2_000, 3_000]) {
+            let path = file_in(dir.path(), url);
+            let bytes = rmp_serde::to_vec(&entry_with_ttl(url, 0, 100)).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+            set_modified(&path, stamp);
+        }
+
+        let (_, total) = disk_usage_in(dir.path()).await;
+        assert_eq!(total as u64 % 3, 0, "the three files must be equal-sized");
+
+        /* Reading `a` from disk is a use, so it must no longer be first out. */
+        let old = file_in(dir.path(), urls[0]);
+        assert_eq!(modified_secs(&old), 1_000);
+        read_from_disk_in(dir.path(), urls[0]).await.unwrap();
+        assert!(modified_secs(&old) > 3_000);
+
+        /* A target that is met by dropping exactly one file. */
+        let target = total as u64 / 3 * 2;
+        let remaining = prune_disk_in(dir.path(), target).await;
+
+        assert!(old.exists(), "the used entry must survive the prune");
+        assert!(!file_in(dir.path(), urls[1]).exists());
+        assert!(file_in(dir.path(), urls[2]).exists());
+        assert!(remaining <= target);
+    }
+
+    #[tokio::test]
+    async fn pruning_an_over_budget_directory_drops_the_oldest_use_first() {
+        let dir = tempdir().unwrap();
+        let urls = [
+            "https://example.com/old",
+            "https://example.com/middle",
+            "https://example.com/new",
+        ];
+
+        /* 400 bytes each, stamped oldest to newest. */
+        for (url, stamp) in urls.iter().zip([1_000u64, 2_000, 3_000]) {
+            let path = file_in(dir.path(), url);
+            std::fs::write(&path, vec![b'x'; 400]).unwrap();
+            set_modified(&path, stamp);
+        }
+
+        let remaining = prune_disk_in(dir.path(), 500).await;
+
+        /* 1200 bytes total: old and middle go, 400 bytes are left. */
+        assert_eq!(remaining, 400);
+        assert!(!file_in(dir.path(), urls[0]).exists());
+        assert!(!file_in(dir.path(), urls[1]).exists());
+        assert!(file_in(dir.path(), urls[2]).exists());
     }
 
     #[test]

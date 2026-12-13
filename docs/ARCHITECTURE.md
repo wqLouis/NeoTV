@@ -102,7 +102,7 @@ NeoTV/
 │   │   ├── speedtest.rs                 # API source latency/throughput probes
 │   │   └── storage.rs                   # History & favourites persistence
 │   ├── mobile/android/                  # Android host sources copied into gen/ by CI
-│   │   └── app/src/main/               # MainActivity.kt (probe, FileProvider), manifest, resources
+│   │   └── app/src/main/               # MainActivity.kt (FileProvider), AnimeProbe{Plugin,Host}.kt
 │   └── tauri.conf.json                  # Tauri configuration
 ├── scripts/                             # Build scripts
 ├── static/                              # Static assets (favicon, robots.txt)
@@ -136,16 +136,16 @@ The frontend is a SvelteKit static app. It handles:
 
 #### Key Components
 
-| Component                   | Purpose                                                            |
-| --------------------------- | ------------------------------------------------------------------ |
-| `VideoPlayer.svelte`        | Main player: HLS.js, RustLoader, keyboard controls, error recovery |
-| `VideoSourceOverlay.svelte` | Source selection panel — searches all APIs, ranks by relevance     |
+| Component                                       | Purpose                                                               |
+| ----------------------------------------------- | --------------------------------------------------------------------- |
+| `VideoPlayer.svelte`                            | Main player: HLS.js, RustLoader, keyboard controls, error recovery    |
+| `VideoSourceOverlay.svelte`                     | Source selection panel — searches all APIs, ranks by relevance        |
 | `src/lib/mods/anime/AnimeSourcesOverlay.svelte` | 番剧 source panel — Bangumi subject plus hits from every enabled rule |
-| `ui/PosterCard.svelte`      | Poster tile with rating, meta and a right-click menu               |
-| `ui/Shelf.svelte`           | Snap-scrolling poster rail with hover chevrons                     |
-| `CachedImage.svelte`        | Lazy-loaded image with Rust disk caching                           |
-| `Modal.svelte`              | Confirm dialog built on the native `<dialog>` element              |
-| `TrafficLights.svelte`      | macOS-style window controls for Windows/Linux                      |
+| `ui/PosterCard.svelte`                          | Poster tile with rating, meta and a right-click menu                  |
+| `ui/Shelf.svelte`                               | Snap-scrolling poster rail with hover chevrons                        |
+| `CachedImage.svelte`                            | Lazy-loaded image with Rust disk caching                              |
+| `Modal.svelte`                                  | Confirm dialog built on the native `<dialog>` element                 |
+| `TrafficLights.svelte`                          | macOS-style window controls for Windows/Linux                         |
 
 #### Keyboard navigation
 
@@ -156,15 +156,15 @@ use `<dialog>` so Esc and the platform back gesture dismiss them.
 
 #### Routes
 
-| Route            | Purpose                                           |
-| ---------------- | ------------------------------------------------- |
+| Route            | Purpose                                                                |
+| ---------------- | ---------------------------------------------------------------------- |
 | `/`              | Home — Douban recommendations (hot/new movies/TV) plus 番剧 on Bangumi |
-| `/browse`        | Browse Douban genres, or 番剧 discovery with `?type=anime` |
-| `/search`        | Search across all API sources or filter Douban    |
-| `/player?id=...` | Full-screen video player                          |
-| `/history`       | Watch history (persisted via Rust)                |
-| `/favourites`    | Saved favorites (persisted via Rust)              |
-| `/settings`      | App settings, API selection, speed test, 番剧 sources |
+| `/browse`        | Browse Douban genres, or 番剧 discovery with `?type=anime`             |
+| `/search`        | Search across all API sources or filter Douban                         |
+| `/player?id=...` | Full-screen video player                                               |
+| `/history`       | Watch history (persisted via Rust)                                     |
+| `/favourites`    | Saved favorites (persisted via Rust)                                   |
+| `/settings`      | App settings, API selection, speed test, 番剧 sources                  |
 
 ### 2. Rust Backend (Tauri)
 
@@ -181,23 +181,23 @@ The Rust backend provides everything the frontend can't do from the browser:
 
 #### Key Modules
 
-| Module                | Responsibility                                                                                             |
-| --------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `commands.rs`         | Tauri commands exposed via `invoke()`; each one delegates to a module below                                |
-| `mods/anime/`         | Kazumi-compatible rule engine and Bangumi discovery; own state under `app_data/mods/anime/`                |
-| `api.rs`              | Generic HTTP proxy: method/header validation, per-call timeout on the shared client                        |
-| `media/m3u8.rs`       | Playlist detection, variant selection via `m3u8-rs`, ad filtering, URI absolutisation                      |
-| `media/preloader.rs`  | Byte-bounded moka cache filled by a bounded pool of segment workers                                        |
-| `media/downloader.rs` | Offline downloads: playlist walk, AES-128, progress, sidecars, OS progress and notifications               |
-| `media/remux/`        | Pure-Rust MPEG-TS → MP4 remux (H.264/AAC), no ffmpeg                                                       |
-| `cache.rs`            | Weighted moka memory tier with MessagePack files on disk and per-entry TTLs                                |
-| `config.rs`           | API source catalogue as a `phf::Map` (perfect hashing, no lazy init); see [API_SOURCES.md](API_SOURCES.md) |
-| `storage.rs`          | `parking_lot::RwLock`-guarded history/favourites with atomic JSON writes                                   |
-| `speedtest.rs`        | Source latency and throughput probes, results cached per source                                            |
-| `network.rs`          | Active network identifier (Wi-Fi SSID via `iw`/`nmcli` on Linux)                                           |
-| `http.rs`             | One pooled `reqwest::Client` plus `url`-based base/resolve helpers                                         |
-| `error.rs`            | `AppError` (thiserror) internally, `HttpError` at the IPC boundary                                         |
-| `gst_check.rs`        | Linux GStreamer libav codec detection (Linux-only)                                                         |
+| Module                | Responsibility                                                                                                                                                                                                                                                                                       |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `commands.rs`         | Tauri commands exposed via `invoke()`; each one delegates to a module below                                                                                                                                                                                                                          |
+| `mods/anime/`         | Kazumi-compatible rule engine and Bangumi discovery; own state under `app_data/mods/anime/`. `probe.rs` owns the media-sniff policy, the injected scripts and the timeout budget; `probe_mobile.rs` (`cfg(target_os = "android")`) hands that to the `AnimeProbePlugin` bridge and owns nothing else |
+| `api.rs`              | Generic HTTP proxy: method/header validation, per-call timeout on the shared client                                                                                                                                                                                                                  |
+| `media/m3u8.rs`       | Playlist detection, variant selection via `m3u8-rs`, ad filtering, URI absolutisation                                                                                                                                                                                                                |
+| `media/preloader.rs`  | Byte-bounded moka cache filled by a bounded pool of segment workers                                                                                                                                                                                                                                  |
+| `media/downloader.rs` | Offline downloads: playlist walk, AES-128, progress, sidecars, OS progress and notifications                                                                                                                                                                                                         |
+| `media/remux/`        | Pure-Rust MPEG-TS → MP4 remux (H.264/AAC), no ffmpeg                                                                                                                                                                                                                                                 |
+| `cache.rs`            | Weighted moka memory tier with MessagePack files on disk and per-entry TTLs                                                                                                                                                                                                                          |
+| `config.rs`           | API source catalogue as a `phf::Map` (perfect hashing, no lazy init); see [API_SOURCES.md](API_SOURCES.md)                                                                                                                                                                                           |
+| `storage.rs`          | `parking_lot::RwLock`-guarded history/favourites with atomic JSON writes                                                                                                                                                                                                                             |
+| `speedtest.rs`        | Source latency and throughput probes, results cached per source                                                                                                                                                                                                                                      |
+| `network.rs`          | Active network identifier (Wi-Fi SSID via `iw`/`nmcli` on Linux)                                                                                                                                                                                                                                     |
+| `http.rs`             | One pooled `reqwest::Client` plus `url`-based base/resolve helpers                                                                                                                                                                                                                                   |
+| `error.rs`            | `AppError` (thiserror) internally, `HttpError` at the IPC boundary                                                                                                                                                                                                                                   |
+| `gst_check.rs`        | Linux GStreamer libav codec detection (Linux-only)                                                                                                                                                                                                                                                   |
 
 ### 3. Video Playback Architecture
 

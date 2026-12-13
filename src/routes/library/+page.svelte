@@ -9,9 +9,13 @@
 	import { Play } from 'phosphor-svelte';
 	import { TrashSimple } from 'phosphor-svelte';
 	import { X } from 'phosphor-svelte';
-	import { favouritesStore } from '#lib/stores/favourites.svelte';
-	import { historyStore } from '#lib/stores/history.svelte';
+	import { favouritesStore, type FavouriteItem } from '#lib/stores/favourites.svelte';
+	import { historyStore, type HistoryItem } from '#lib/stores/history.svelte';
 	import type { DoubanSubject } from '#lib/api/douban';
+	import AnimeSourcesOverlay, {
+		type AnimePlayed,
+		type AnimeSubjectSeed
+	} from '#lib/mods/anime/AnimeSourcesOverlay.svelte';
 	import SegmentedControl from '#lib/ui/SegmentedControl.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
@@ -24,12 +28,18 @@
 
 	function sourceName(code: string): string {
 		if (code === 'douban') return '豆瓣';
+		if (code === 'bangumi') return '番剧';
 		return API_SITES[code]?.name ?? code;
 	}
 
 	let tab = $state<Tab>('favourites');
 	let selected = $state<DoubanSubject | null>(null);
 	let overlayOpen = $state(false);
+
+	/* 番剧 rows open the Bangumi source panel, never the 豆瓣 one. */
+	let animeSelected = $state<AnimeSubjectSeed | null>(null);
+	let animePlayed = $state<AnimePlayed | null>(null);
+	let animeOverlayOpen = $state(false);
 
 	const tabs = [
 		{ value: 'favourites' as Tab, label: '收藏' },
@@ -72,6 +82,45 @@
 	function openTitle(title: string, id: string, cover?: string) {
 		selected = { id, title, cover: cover ?? '', cover_url: cover, rate: '', types: [] };
 		overlayOpen = true;
+	}
+
+	/** A stored row is a subject id and a poster; the 番剧 panel fetches the rest. */
+	function openAnime(id: string, title: string, cover?: string) {
+		animeSelected = { id: Number(id), title, cover };
+		animePlayed = null;
+		animeOverlayOpen = true;
+	}
+
+	function openStored(item: FavouriteItem | HistoryItem) {
+		if (item.source === 'bangumi') openAnime(item.id, item.title, item.cover);
+		else openTitle(item.title, item.id, item.cover);
+	}
+
+	/**
+	 * 番剧 history resumes in its own panel, on the stored rule and episode —
+	 * `/player` is the AppleCMS player and knows nothing about Kazumi rules. A
+	 * record written before those fields existed opens the panel with no
+	 * pre-selection instead.
+	 */
+	function resumeStored(item: HistoryItem) {
+		if (item.source !== 'bangumi') {
+			resume(item);
+			return;
+		}
+		const subjectId = Number(item.id);
+		animeSelected = { id: subjectId, title: item.title, cover: item.cover };
+		animePlayed =
+			item.ruleId && item.episodeUrl
+				? {
+						subjectId,
+						ruleId: item.ruleId,
+						source: '',
+						road: 0,
+						episode: item.episodeIndex ?? 0,
+						episodeUrl: item.episodeUrl
+					}
+				: null;
+		animeOverlayOpen = true;
 	}
 
 	function resume(item: {
@@ -181,17 +230,7 @@
 					<button
 						type="button"
 						onclick={() =>
-							tab === 'favourites'
-								? openTitle(item.title, item.id, item.cover)
-								: resume(
-										item as {
-											id: string;
-											source: string;
-											title: string;
-											cover?: string;
-											episodeIndex?: number;
-										}
-									)}
+							tab === 'favourites' ? openStored(item) : resumeStored(item as HistoryItem)}
 						class="flex min-w-0 flex-1 items-center gap-3 rounded-[5px] px-2 py-1.5 text-left transition-colors hover:bg-fill focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
 					>
 						<div class="aspect-2/3 w-9 shrink-0 overflow-hidden rounded-[4px] bg-fill-2">
@@ -200,7 +239,7 @@
 									src={item.cover}
 									alt=""
 									class="size-full object-cover"
-									referer="https://movie.douban.com/"
+									referer={item.source === 'bangumi' ? undefined : 'https://movie.douban.com/'}
 								/>
 							{/if}
 						</div>
@@ -250,3 +289,8 @@
 </div>
 
 <VideoSourceOverlay item={selected} bind:open={overlayOpen} />
+<AnimeSourcesOverlay
+	bind:open={animeOverlayOpen}
+	subject={animeSelected}
+	bind:played={animePlayed}
+/>

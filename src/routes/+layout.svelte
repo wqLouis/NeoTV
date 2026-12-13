@@ -293,7 +293,9 @@
 		shellStore.set(narrow ? 'tabbar' : sidebar ? 'sidebar' : 'rail');
 	});
 	const activeLibraryTab = $derived(page.url.searchParams.get('tab') ?? 'favourites');
-	const resumeItem = $derived(historyStore.items[0]);
+	/* 番剧 history resumes inside its own source panel (片库), not `/player`:
+	   that page is the AppleCMS player, so the sidebar's 继续观看 skips it. */
+	const resumeItem = $derived(historyStore.items.find((item) => item.source !== 'bangumi'));
 
 	function isActive(item: { path: string }, currentPath: string): boolean {
 		if (item.path === '/') return currentPath === '/';

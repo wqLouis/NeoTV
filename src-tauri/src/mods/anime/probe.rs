@@ -13,8 +13,9 @@
 //! 4. waits for the sniffer to emit `anime-probe-<token>` with the media URL,
 //!    or for the timeout, and always closes the window.
 //!
-//! On mobile there is no such window, so the probe degrades to
-//! [`super::error::UNSUPPORTED`].
+//! On mobile the window is provided by the app's own Android host
+//! ([`super::probe_mobile`]): the same scripts, the same URL policy and the same
+//! budget, executed in a headless `WebView` the Kotlin side owns.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -26,12 +27,10 @@ use log::warn;
 use url::Url;
 
 use super::error::{AnimeError, AnimeResult};
-use super::schema::{KazumiRule, MediaResolution};
-#[cfg(desktop)]
-use super::urls::normalize_episode_url;
 use super::media;
-#[cfg(desktop)]
 use super::net;
+use super::schema::{KazumiRule, MediaResolution};
+use super::urls::normalize_episode_url;
 
 /// How long a probe waits for the page to request media.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(25);
@@ -87,7 +86,26 @@ pub async fn resolve(
     webview_pass(app, rule, episode_url).await
 }
 
-#[cfg(mobile)]
+/// The mobile pass: the same policy, run by the Android host.
+///
+/// The host is deliberately dumb — it creates the offscreen `WebView`, splices
+/// the scripts in at document start and forwards what it sees. Which candidate
+/// is the episode is decided here, by [`classify`], and so is the 25 s budget.
+#[cfg(target_os = "android")]
+async fn webview_pass(
+    app: &tauri::AppHandle,
+    rule: &KazumiRule,
+    episode_url: &str,
+) -> AnimeResult<MediaResolution> {
+    let page_url = normalize_episode_url(&rule.base_url, episode_url);
+    if page_url.is_empty() {
+        return Err(AnimeError::bad_rule("episode URL is required"));
+    }
+    let headers = net::media_headers(rule, &page_url);
+    super::probe_mobile::probe(app, rule, &page_url, headers).await
+}
+
+#[cfg(all(mobile, not(target_os = "android")))]
 async fn webview_pass(
     _app: &tauri::AppHandle,
     _rule: &KazumiRule,
@@ -127,7 +145,9 @@ async fn webview_pass(
     let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let listener = app.listen(event_name.clone(), move |event| {
         if let Some((url, media)) = parse_report(event.payload()) {
-            if media {
+            // The sniffer already filtered, but the same policy runs here too:
+            // both platforms must accept exactly the same URLs.
+            if media && classify(Candidate::Request, &url, None) {
                 debug!("anime: probe reported {url}");
                 let _ = sender.send(url);
             } else {
@@ -178,6 +198,264 @@ async fn webview_pass(
         ))),
     }
 }
+
+/// Where a candidate URL came from.
+///
+/// The distinction matters because only the injected scripts can see a body: a
+/// playlist assembled in JavaScript, or one served without an extension, is
+/// recognisable from `#EXTM3U` alone, while a request has to be judged on its
+/// URL before anything has come back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Candidate {
+    /// A request the page made (the interception fast path).
+    Request,
+    /// A body the injected sniffer read and found to start with `#EXTM3U`.
+    Playlist,
+    /// A `video`/`source` element's `src`.
+    Video,
+    /// An embedded frame: never a stream by itself, only a place to look.
+    Frame,
+}
+
+/// Ad hosts that must never resolve a probe (the same list Kazumi's Android
+/// sniffer keeps).
+pub const BLOCKED_HOSTS: &[&str] = &[
+    "googleads",
+    "googlesyndication.com",
+    "adtrafficquality",
+    "prestrain.html",
+];
+
+/// Response types that name a playlist without an extension.
+const MEDIA_CONTENT_TYPES: &[&str] = &[
+    "application/vnd.apple.mpegurl",
+    "application/x-mpegurl",
+    "video/mp4",
+    "application/octet-stream",
+];
+
+/// What a `video`/`source` element must not be pointing at.
+const NON_MEDIA_SUFFIXES: &[&str] = &[
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".css", ".js", ".html", ".htm", ".json",
+    ".ico", ".woff", ".woff2", ".ttf",
+];
+
+/// Whether `url` is worth handing to the player, given where it was seen.
+///
+/// Both platforms go through this: the desktop sniffer's report and every
+/// candidate the Android host forwards. `content_type` is the response's type
+/// when the probe fetched the body itself (a rewritten document, a frame
+/// retry); a plain intercepted request has nothing but its URL.
+pub fn classify(source: Candidate, url: &str, content_type: Option<&str>) -> bool {
+    let url = url.trim();
+    let lower = url.to_ascii_lowercase();
+    // Only transport URLs can be played afterwards; `blob:` is the page's own
+    // MediaSource buffer and cannot be fetched again outside it.
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return false;
+    }
+    if BLOCKED_HOSTS.iter().any(|host| lower.contains(host)) {
+        return false;
+    }
+    let path = lower.split(['?', '#']).next().unwrap_or(lower.as_str());
+    // The shapes that are a stream whatever the response says.
+    if path.ends_with(".m3u8") || path.ends_with(".mp4") {
+        return true;
+    }
+    // Players that route the stream through a query parameter.
+    if lower.contains("format=m3u8") || lower.contains("type=m3u8") {
+        return true;
+    }
+    match source {
+        // The script only reports a body it read and found to start with
+        // `#EXTM3U`; the URL itself need not look like anything.
+        Candidate::Playlist => true,
+        // A media element's `src` is the stream, minus the obvious non-video.
+        Candidate::Video => !NON_MEDIA_SUFFIXES
+            .iter()
+            .any(|suffix| path.ends_with(suffix)),
+        // Without a body, only a type we already know can name a playlist, and
+        // only for a URL that reads like one — an arbitrary octet-stream body
+        // must never be taken for a stream.
+        Candidate::Request => {
+            let mime = content_type
+                .unwrap_or_default()
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            MEDIA_CONTENT_TYPES.contains(&mime.as_str())
+                && (path.contains(".m3u8") || path.contains(".mp4"))
+        }
+        Candidate::Frame => true,
+    }
+}
+
+/// What the Android host is told to inject, per probe.
+///
+/// Two scripts, both of Kazumi's Android sniffer: the blob parser finds a
+/// playlist whose URL was assembled in JavaScript or served without an
+/// extension (the body starts with `#EXTM3U`), and the video-tag parser finds a
+/// `video`/`source` element pointed straight at a file. They run at document
+/// start — the host splices them into the HTML it fetches — because a page's
+/// own player bootstrap has usually requested its playlist before
+/// `onPageFinished` could inject anything.
+pub fn android_scripts(token: &str) -> Vec<String> {
+    // The placeholder becomes a quoted JavaScript string literal.
+    let token = format!("\"{token}\"");
+    vec![format!("{HEADER}{BLOB_PARSER}{VIDEO_PARSER}{NUDGE}")
+        .replace("__ANIME_PROBE_TOKEN__", &token)]
+}
+
+/// The prelude every script shares: the bridge handle, the token, and a guard
+/// that keeps a second injection (page start, a re-used document) from hooking
+/// `fetch` twice.
+const HEADER: &str = r#"
+(function () {
+  var TOKEN = "__ANIME_PROBE_TOKEN__";
+  if (window.__neotvProbeToken === TOKEN) return;
+  window.__neotvProbeToken = TOKEN;
+  var bridge = window.NeoTVProbe;
+  function log(message) {
+    try { if (bridge && bridge.log) bridge.log(String(message)); } catch (err) {}
+  }
+  function report(url, trusted) {
+    if (!url) return;
+    try {
+      var absolute = new URL(String(url), location.href).href;
+      if (/^(about|data|blob):/i.test(absolute)) return;
+      if (bridge && bridge.report) bridge.report(TOKEN, absolute, !!trusted);
+    } catch (err) {}
+  }
+  log('sniffer loaded: ' + location.href);
+"#;
+
+/// Kazumi's blob parser: a playlist built in JavaScript never becomes a request
+/// worth intercepting, but its body is unmistakable.
+const BLOB_PARSER: &str = r#"
+  var fetchMethods = new WeakMap();
+  var originalFetch = window.fetch;
+  if (originalFetch) {
+    window.fetch = function (input, init) {
+      var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+      return originalFetch.apply(window, arguments).then(function (response) {
+        fetchMethods.set(response, method);
+        return response;
+      });
+    };
+  }
+  var originalText = window.Response.prototype.text;
+  window.Response.prototype.text = function () {
+    var response = this;
+    return new Promise(function (resolve, reject) {
+      originalText.call(response).then(function (text) {
+        resolve(text);
+        try {
+          if (text.trim().startsWith('#EXTM3U')) {
+            log('playlist body via fetch ' + (fetchMethods.get(response) || 'GET'));
+            report(response.url, true);
+          }
+        } catch (err) {}
+      }).catch(reject);
+    });
+  };
+  var originalOpen = window.XMLHttpRequest.prototype.open;
+  window.XMLHttpRequest.prototype.open = function () {
+    var request = this;
+    var args = arguments;
+    request.addEventListener('load', function () {
+      try {
+        var text = request.responseText;
+        if (text && text.trim().startsWith('#EXTM3U')) {
+          log('playlist body via xhr');
+          report(request.responseURL || args[1], true);
+        }
+      } catch (err) {}
+    });
+    return originalOpen.apply(request, args);
+  };
+"#;
+
+/// Kazumi's video-tag parser: a `video` element pointed straight at a file.
+const VIDEO_PARSER: &str = r#"
+  var observer = null;
+  function hit(url) {
+    if (!url || url.indexOf('blob:') === 0 || url.indexOf('googleads') >= 0) return false;
+    report(url, false);
+    if (observer) {
+      try { observer.disconnect(); } catch (err) {}
+      observer = null;
+    }
+    return true;
+  }
+  function processNode(node) {
+    try {
+      if (!node || node.nodeType !== 1) return;
+      if (node.tagName === 'SOURCE') {
+        hit(node.getAttribute('src'));
+        return;
+      }
+      var sources = node.querySelectorAll ? node.querySelectorAll('source[src]') : [];
+      for (var i = 0; i < sources.length; i++) {
+        if (hit(sources[i].getAttribute('src'))) return;
+      }
+      if (node.getAttribute) hit(node.getAttribute('src'));
+    } catch (err) {}
+  }
+  function scan(root) {
+    try {
+      if (!root || !root.querySelectorAll) return;
+      var videos = root.querySelectorAll('video');
+      for (var i = 0; i < videos.length; i++) processNode(videos[i]);
+    } catch (err) {}
+  }
+  function start() {
+    try {
+      if (observer || !document.body) return;
+      scan(document);
+      observer = new MutationObserver(function (records) {
+        for (var i = 0; i < records.length; i++) {
+          var added = records[i].addedNodes || [];
+          for (var j = 0; j < added.length; j++) processNode(added[j]);
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      log('video tag parser watching ' + location.href);
+    } catch (err) {}
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start, { once: true });
+  } else {
+    start();
+  }
+"#;
+
+/// Some players only start their bootstrap from a click or a `play()`.
+const NUDGE: &str = r#"
+  function nudge() {
+    try {
+      var media = document.querySelectorAll('video, audio');
+      for (var i = 0; i < media.length; i++) {
+        try {
+          media[i].muted = true;
+          var played = media[i].play();
+          if (played && played.catch) played.catch(function () {});
+        } catch (err) {}
+      }
+      var targets = document.querySelectorAll('.artplayer, .art-video-player, [class*="player"]');
+      for (var j = 0; j < targets.length; j++) {
+        try { targets[j].click(); } catch (err) {}
+      }
+      var center = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+      if (center) center.click();
+    } catch (err) {}
+  }
+  setTimeout(nudge, 2500);
+  setTimeout(nudge, 6000);
+  setTimeout(nudge, 12000);
+})();
+"#;
 
 /// The sniffer injected into every frame of the probe window.
 pub fn sniffer_script(token: &str) -> String {
@@ -385,5 +663,51 @@ mod tests {
     fn classifies() {
         assert!(is_hls("https://h/a.m3u8"));
         assert!(!is_hls("https://h/a.mp4"));
+    }
+    #[test]
+    fn classifies_streams_by_shape_and_source() {
+        use Candidate::{Frame, Playlist, Request, Video};
+        assert!(classify(Request, "https://h/a.m3u8", None));
+        assert!(classify(Request, "https://h/a.mp4?token=1#t=2", None));
+        assert!(classify(Request, "https://h/play?format=m3u8", None));
+        // An extension-less playlist is only trusted when the script read the body.
+        assert!(!classify(Request, "https://h/api/play?id=1", None));
+        assert!(classify(Playlist, "https://h/api/play?id=1", None));
+        // A type alone never rescues an unrelated URL.
+        assert!(!classify(
+            Request,
+            "https://h/api/play?id=1",
+            Some("application/octet-stream")
+        ));
+        assert!(classify(
+            Request,
+            "https://h/live/index.m3u8/play",
+            Some("application/vnd.apple.mpegurl")
+        ));
+        // Ad hosts and non-transport URLs never resolve a probe.
+        assert!(!classify(Request, "https://googleads.example/a.m3u8", None));
+        assert!(!classify(Playlist, "blob:https://h/1234", None));
+        // Elements and frames are their own sources.
+        assert!(classify(Video, "https://h/media/stream", None));
+        assert!(!classify(Video, "https://h/poster.jpg", None));
+        assert!(classify(Frame, "https://h/iframe/1", None));
+    }
+
+    #[test]
+    fn android_scripts_carry_the_token_and_both_parsers() {
+        let scripts = android_scripts("abc123");
+        assert_eq!(scripts.len(), 1);
+        let script = &scripts[0];
+        assert!(script.contains("\"abc123\""), "token missing");
+        assert!(!script.contains("__ANIME_PROBE_TOKEN__"));
+        for needle in [
+            "#EXTM3U",
+            "MutationObserver",
+            "NeoTVProbe",
+            "XMLHttpRequest",
+            "fetch",
+        ] {
+            assert!(script.contains(needle), "missing {needle}");
+        }
     }
 }

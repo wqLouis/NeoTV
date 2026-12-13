@@ -21,6 +21,9 @@ pub mod jsonpath;
 pub mod media;
 pub mod net;
 pub mod probe;
+/// The Android host for the same sniffer (a Tauri mobile plugin).
+#[cfg(target_os = "android")]
+pub mod probe_mobile;
 pub mod repo;
 pub mod schema;
 pub mod store;

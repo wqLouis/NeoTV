@@ -3,7 +3,7 @@
 	import { SvelteMap } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { Play, Heart, FilmSlate, Copy, SquaresFour } from 'phosphor-svelte';
+	import { Play, Heart, FilmSlate, Copy, SquaresFour, ArrowClockwise } from 'phosphor-svelte';
 	import CachedImage from '#lib/components/CachedImage.svelte';
 	import { searchSubjects, type DoubanSubject } from '#lib/api/douban';
 	import { settingsStore } from '#lib/stores/settings.svelte';
@@ -40,6 +40,8 @@
 	let top = $state<DoubanSubject[]>([]);
 	let loading = $state(true);
 	let failed = $state(false);
+	/* The manual 刷新: the one path that reads past the cache. */
+	let refreshing = $state(false);
 	let selected = $state<DoubanSubject | null>(null);
 	let overlayOpen = $state(false);
 
@@ -234,6 +236,24 @@
 		toast.success('已加入收藏');
 	}
 
+	/* Bangumi subjects and Douban subjects share the store but never the source
+	   key, so the same numeric id can name two different shows safely. */
+	function toggleFavouriteAnime(subject: BangumiSubject) {
+		const id = String(subject.id);
+		if (favouritesStore.has(id, 'bangumi')) {
+			favouritesStore.remove(id, 'bangumi');
+			toast.success('已取消收藏');
+			return;
+		}
+		favouritesStore.add({
+			id,
+			title: subject.title,
+			cover: subject.cover,
+			source: 'bangumi'
+		});
+		toast.success('已加入收藏');
+	}
+
 	function menuFor(subject: DoubanSubject): MenuItem[] {
 		const favourited = favouritesStore.has(subject.id, 'douban');
 		return [
@@ -288,11 +308,16 @@
 		top = rows.top;
 	}
 
-	async function fetchKind(next: Chart): Promise<KindRows> {
-		const cached = rowsByKind.get(next);
-		if (cached) return cached;
-		const pending = pendingByKind.get(next);
-		if (pending) return pending;
+	/* `force` is the manual refresh: skip the in-memory copy and the request
+	   already on its way, ask 豆瓣 again, and overwrite the entry either way — a
+	   later tab switch must show the refreshed rows, not fetch again. */
+	async function fetchKind(next: Chart, force = false): Promise<KindRows> {
+		if (!force) {
+			const cached = rowsByKind.get(next);
+			if (cached) return cached;
+			const pending = pendingByKind.get(next);
+			if (pending) return pending;
+		}
 
 		const request = (async () => {
 			/* 豆瓣 only serves 最新 / 豆瓣高分 for movies; TV charts use 热门
@@ -303,9 +328,15 @@
 				next === 'movie' ? { tag: '豆瓣高分', sort: 'rank' } : { tag: '热门', sort: 'rank' };
 
 			const [hotList, latestList, topList] = await Promise.all([
-				searchSubjects({ type: next, tag: '热门', sort: 'recommend', page_limit: 18 }),
-				searchSubjects({ type: next, ...latestQuery, page_limit: 18 }),
-				searchSubjects({ type: next, ...topQuery, page_limit: 18 })
+				searchSubjects({
+					type: next,
+					tag: '热门',
+					sort: 'recommend',
+					page_limit: 18,
+					refresh: force
+				}),
+				searchSubjects({ type: next, ...latestQuery, page_limit: 18, refresh: force }),
+				searchSubjects({ type: next, ...topQuery, page_limit: 18, refresh: force })
 			]);
 			const rows: KindRows = {
 				hot: hotList.filter((item) => item.cover),
@@ -320,7 +351,9 @@
 		try {
 			return await request;
 		} finally {
-			pendingByKind.delete(next);
+			/* A forced request may have replaced this one; only its own write is
+			   still waiting on it. */
+			if (pendingByKind.get(next) === request) pendingByKind.delete(next);
 		}
 	}
 
@@ -329,34 +362,112 @@
 	 * and kept: switching 番剧 ⇄ 电影 ⇄ 番剧 never waits on the network twice.
 	 * The three calls settle separately — one bad row must not blank the page.
 	 */
-	async function loadAnime() {
-		if (animeLoaded) return;
+	async function loadAnime({ refresh = false }: { refresh?: boolean } = {}): Promise<boolean> {
+		if (animeLoaded && !refresh) return true;
 		const token = ++animeLoadToken;
 		animeLoading = true;
-		animeFailed = false;
+		if (!refresh) animeFailed = false;
 
 		/* Warm the installed rules for the source panel's search. */
 		if (!animeRulesStore.loaded && !animeRulesStore.loading) void animeRulesStore.refresh();
 
 		try {
 			const [hot, calendar, top] = await Promise.allSettled([
-				getTrending({ limit: 18 }),
-				getCalendar(),
-				searchBangumi({ sort: 'rank', tag: '日本', limit: 18 })
+				getTrending({ limit: 18 }, { refresh }),
+				getCalendar({ refresh }),
+				searchBangumi({ sort: 'rank', tag: '日本', limit: 18 }, { refresh })
 			]);
-			if (token !== animeLoadToken) return;
+			if (token !== animeLoadToken) return true;
 
-			animeHot = hot.status === 'fulfilled' ? hot.value.filter((subject) => subject.cover) : [];
-			animeCalendar = calendar.status === 'fulfilled' ? calendar.value : [];
-			animeTop = top.status === 'fulfilled' ? top.value.filter((subject) => subject.cover) : [];
+			const freshHot = hot.status === 'fulfilled' ? hot.value.filter((s) => s.cover) : null;
+			const freshCalendar = calendar.status === 'fulfilled' ? calendar.value : null;
+			const freshTop = top.status === 'fulfilled' ? top.value.filter((s) => s.cover) : null;
+
+			if (refresh) {
+				/* A refresh replaces only what it actually got: a row that failed
+				   keeps its old posters instead of blanking the page. */
+				if (freshHot) {
+					animeHot = freshHot;
+					animeFeaturedId = null;
+				}
+				if (freshCalendar) animeCalendar = freshCalendar;
+				if (freshTop) animeTop = freshTop;
+				if (!freshHot && !freshCalendar && !freshTop) return false;
+
+				animeLoaded = true;
+				animeFailed = false;
+				return true;
+			}
+
+			animeHot = freshHot ?? [];
+			animeCalendar = freshCalendar ?? [];
+			animeTop = freshTop ?? [];
 			animeLoaded = hot.status === 'fulfilled' || top.status === 'fulfilled';
 			animeFailed = !animeLoaded;
 			if (!animeLoaded) console.warn('[Home] Bangumi rows unavailable');
+			return animeLoaded;
 		} catch (error) {
 			console.error('[Home] Failed to load Bangumi rows:', error);
-			if (token === animeLoadToken) animeFailed = true;
+			if (token === animeLoadToken && !refresh) animeFailed = true;
+			return false;
 		} finally {
 			if (token === animeLoadToken) animeLoading = false;
+		}
+	}
+
+	/*
+	 * The 豆瓣 half of 刷新: the rows on screen, from the network. The old rows
+	 * stay up while it runs — this is a re-read, not a navigation — and stay up
+	 * if it fails, with a toast instead of an empty page.
+	 */
+	async function refreshDouban(next: Chart): Promise<boolean> {
+		const previous = rowsByKind.get(next);
+		try {
+			/* Let a request already on its way land first: two writers for the same
+			   entry would leave whichever finished last. */
+			const pending = pendingByKind.get(next);
+			if (pending) await pending.catch(() => {});
+
+			const rows = await fetchKind(next, true);
+			if (isEmpty(rows)) {
+				/* An all-empty chart is not an answer worth replacing the page with. */
+				if (previous) rowsByKind.set(next, previous);
+				else rowsByKind.delete(next);
+				return false;
+			}
+			/* The tab changed while this was in flight: the entry is already warm,
+			   so the switch back shows it. */
+			if (kind !== next) return true;
+
+			applyRows(rows);
+			failed = false;
+			/* The billboard leads with the new first title, not the one from the copy
+			   that was just replaced. */
+			featuredId = null;
+			return true;
+		} catch (error) {
+			console.error('[Home] Failed to refresh 豆瓣 rows:', error);
+			return false;
+		}
+	}
+
+	/* 刷新 refreshes what is on screen: the 豆瓣 rows, or the Bangumi ones. */
+	async function refresh() {
+		if (refreshing) return;
+		const current = kind;
+		refreshing = true;
+		try {
+			const ok =
+				current === 'anime' ? await loadAnime({ refresh: true }) : await refreshDouban(current);
+			if (ok) {
+				toast.success('已刷新');
+			} else {
+				toast.error(
+					current === 'anime' ? '番剧刷新失败，仍显示已有内容' : '刷新失败，仍显示已有内容'
+				);
+			}
+		} finally {
+			refreshing = false;
 		}
 	}
 
@@ -427,8 +538,15 @@
 	}
 
 	function animeMenu(subject: BangumiSubject): MenuItem[] {
+		const favourited = favouritesStore.has(String(subject.id), 'bangumi');
 		return [
 			{ id: 'sources', label: '查找片源', icon: Play, onSelect: () => openAnime(subject) },
+			{
+				id: 'favourite',
+				label: favourited ? '取消收藏' : '加入收藏',
+				icon: Heart,
+				onSelect: () => toggleFavouriteAnime(subject)
+			},
 			{
 				id: 'copy',
 				label: '复制片名',
@@ -452,25 +570,57 @@
 />
 
 <div class="mx-auto w-full max-w-[96rem] px-(--page-x) pt-4 pb-10">
-	<header class="mb-5 flex flex-wrap items-end justify-between gap-3">
-		<div>
+	<!--
+		The tab capsule never wraps under the title: the copy block is what
+		shrinks (its subtitle truncates), so three destinations still fit on one
+		line at 320px.
+	-->
+	<header class="mb-5 flex items-center justify-between gap-3">
+		<div class="min-w-0">
 			<h1 class="text-title-1 text-label">发现</h1>
-			<p class="mt-0.5 text-[11px] text-label-3">
+			<!-- The short form is what fits beside three tabs on a 320px phone; the
+			     long one returns as soon as there is room. -->
+			<p class="mt-0.5 truncate text-[11px] text-label-3">
 				{#if kind === 'anime'}
-					Bangumi 热度与放送表{animeRuleCount > 0
-						? `，${animeRuleCount} 条番剧规则可播放`
-						: '，点开片目查找片源'}
+					<span class="sm:hidden">Bangumi 热度</span>
+					<span class="hidden sm:inline">
+						Bangumi 热度与放送表{animeRuleCount > 0 ? `，${animeRuleCount} 条规则可播放` : ''}
+					</span>
 				{:else}
-					豆瓣推荐，{enabledCount} 条片源待比对
+					<span class="sm:hidden">豆瓣推荐</span>
+					<span class="hidden sm:inline">豆瓣推荐，{enabledCount} 条片源待比对</span>
 				{/if}
 			</p>
 		</div>
-		<SegmentedControl
-			options={typeOptions}
-			value={kind}
-			onchange={(value) => changeKind(value)}
-			label="内容类型"
-		/>
+		<div class="flex shrink-0 items-center gap-2">
+			<SegmentedControl
+				options={typeOptions}
+				value={kind}
+				onchange={(value) => changeKind(value)}
+				label="内容类型"
+			/>
+			<!--
+				Quiet on purpose: a warm start is the normal case, so re-reading is an
+				afterthought — the same glass disc as the toolbar's icon buttons, not
+				a second primary action beside the tabs.
+			-->
+			<button
+				type="button"
+				aria-label="刷新"
+				title="刷新"
+				aria-busy={refreshing}
+				disabled={refreshing}
+				onclick={() => void refresh()}
+				class="press glass grid size-9 shrink-0 place-items-center rounded-full text-label-2 transition-colors hover:text-label disabled:opacity-45 pointer-coarse:size-11"
+			>
+				<ArrowClockwise
+					size={16}
+					weight="bold"
+					class="pointer-coarse:size-[18px] {refreshing ? 'animate-spin' : ''}"
+					aria-hidden="true"
+				/>
+			</button>
+		</div>
 	</header>
 
 	{#if kind === 'anime'}
@@ -642,6 +792,24 @@
 											aria-hidden="true"
 										/>
 										查看片源
+									</button>
+									<button
+										type="button"
+										onclick={() => toggleFavouriteAnime(animeFeatured)}
+										class="press glass inline-flex h-9 items-center gap-1.5 rounded-[9px] px-3.5 text-[13px] font-medium text-label"
+										aria-pressed={favouritesStore.has(String(animeFeatured.id), 'bangumi')}
+									>
+										<Heart
+											size={14}
+											weight={favouritesStore.has(String(animeFeatured.id), 'bangumi')
+												? 'fill'
+												: 'regular'}
+											class={favouritesStore.has(String(animeFeatured.id), 'bangumi')
+												? 'text-accent'
+												: ''}
+											aria-hidden="true"
+										/>
+										收藏
 									</button>
 									<button
 										type="button"

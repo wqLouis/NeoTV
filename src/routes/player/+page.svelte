@@ -1,9 +1,8 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
-	import { SvelteSet } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, tick } from 'svelte';
 	import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 	import { invoke, isTauri } from '@tauri-apps/api/core';
 	import { setImmersive, setOrientation } from '#lib/utils/system-insets';
@@ -14,8 +13,6 @@
 	import { parsePlayUrl, getVideoDetail } from '#lib/api/search';
 	import VideoPlayer from '#lib/components/VideoPlayer.svelte';
 	import VideoSourceOverlay from '#lib/components/VideoSourceOverlay.svelte';
-	import Spinner from '#lib/ui/Spinner.svelte';
-	import { WarningCircle } from 'phosphor-svelte';
 	import { toast } from 'svelte-sonner';
 	import type { DoubanSubject } from '#lib/api/douban';
 
@@ -44,7 +41,40 @@
 	let overlaySubject = $state<DoubanSubject | null>(null);
 	let availableSources = $state<AvailableSource[]>([]);
 	let currentSourceIndex = $state(0);
-	const failedSources = new SvelteSet<string>();
+
+	/*
+	 * The failed stage's pickers, handed to the player so it never unmounts:
+	 * the lines this film was opened with and the episodes of the current one.
+	 * Every callback re-resolves in place; only leaving goes back a page.
+	 */
+	const recovery = $derived.by(() => {
+		if (!error) return null;
+		return {
+			title: error,
+			detail: error === '这条线路放不了' ? '视频流没有响应，换一条线路或这一集再试。' : undefined,
+			lines: availableSources.map((source, index) => ({
+				id: source.source_code,
+				label: source.source_name || source.source_code,
+				active: index === currentSourceIndex
+			})),
+			episodes: episodes.map((episode, index) => ({
+				id: String(index),
+				label: episode.episode,
+				active: index === currentEpisodeIndex
+			})),
+			onLine: (id: string) => {
+				const source = availableSources.find((entry) => entry.source_code === id);
+				if (source) void handleSourceChange(source);
+			},
+			onEpisode: (id: string) => {
+				const episode = episodes[Number(id)];
+				if (episode) void handleEpisodeSelect(episode, Number(id));
+			},
+			onRetry: () => void retryResolve(),
+			onLeave: goBack,
+			leaveLabel: '返回'
+		};
+	});
 
 	function isMobileDevice(): boolean {
 		if (typeof navigator === 'undefined') return true;
@@ -234,6 +264,7 @@
 		const idx = params.sources.findIndex((s) => s.source_code === params.source);
 		if (idx >= 0) currentSourceIndex = idx;
 		showSourceOverlay = false;
+		error = null;
 
 		try {
 			const detail = await getVideoDetail(params.id, params.source);
@@ -322,6 +353,7 @@
 	async function handleEpisodeSelect(episode: { episode: string; url: string }, index: number) {
 		currentEpisodeIndex = index;
 		loading = true;
+		error = null;
 
 		const processed = await processVideoUrl(episode.url);
 		playerSrc = processed.url;
@@ -353,6 +385,7 @@
 		if (idx === -1) return;
 		currentSourceIndex = idx;
 		loading = true;
+		error = null;
 
 		try {
 			const detail = await getVideoDetail(vodId, sourceCode);
@@ -400,22 +433,29 @@
 
 	function handlePlayerError(errorMsg: string) {
 		console.error('[Player] Playback error:', errorMsg);
+		/* The stage owns the recovery pickers now: no toast, no sheet, no jump to
+		   another line behind the viewer's back. */
+		error = '这条线路放不了';
+	}
 
-		const currentSource = availableSources[currentSourceIndex];
-		if (currentSource) {
-			failedSources.add(currentSource.source_code);
+	/** Retry the same episode, or the whole detail load when nothing played yet. */
+	async function retryResolve() {
+		error = null;
+		loading = true;
+		const episode = episodes[currentEpisodeIndex];
+		if (episode) {
+			/* Clearing the address first makes even a retry of the same URL a new
+			   source, so the stage rebuilds its pipeline instead of sitting on the
+			   failed one. */
+			playerSrc = '';
+			await tick();
+			const processed = await processVideoUrl(episode.url);
+			playerSrc = processed.url;
+			playerType = processed.type;
+			loading = false;
+			return;
 		}
-
-		const remainingSources = availableSources.filter((s) => !failedSources.has(s.source_code));
-
-		if (remainingSources.length > 0) {
-			const nextSource = remainingSources[0];
-			toast.error('播放失败，尝试切换源...');
-			handleSourceChange({ source_code: nextSource.source_code, vod_id: nextSource.vod_id });
-		} else {
-			toast.error('所有源均无法播放');
-			error = '所有源均无法播放';
-		}
+		await loadVideoDetail();
 	}
 
 	function goBack() {
@@ -435,68 +475,29 @@
 </script>
 
 <div class="fixed inset-0 z-[100] bg-black" bind:this={containerEl}>
-	{#if loading}
-		<div class="absolute inset-0 flex items-center justify-center bg-black">
-			<div
-				class="player-chrome grid size-11 place-items-center rounded-full bg-[var(--player-chrome)] text-white"
-			>
-				<Spinner class="size-5" label="正在载入视频" />
-			</div>
-		</div>
-	{:else if error}
-		<div
-			class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black px-6 text-center text-white"
-		>
-			<div class="grid size-12 place-items-center rounded-full bg-white/10">
-				<WarningCircle size={22} aria-hidden="true" />
-			</div>
-			<p class="text-[15px] font-semibold">{error}</p>
-			<button
-				type="button"
-				class="player-chrome press mt-2 h-9 rounded-full bg-[var(--player-chrome)] px-5 text-[13px] font-medium text-white/85 hover:bg-white/14 hover:text-white"
-				onclick={goBack}
-			>
-				返回
-			</button>
-		</div>
-	{:else if playerSrc}
-		<VideoPlayer
-			src={playerSrc}
-			type={playerType}
-			autoplay={autoplayEnabled}
-			poster={cover}
-			{initialPosition}
-			{title}
-			{episodes}
-			{currentEpisodeIndex}
-			{currentSourceIndex}
-			showFullscreenButton={isDesktop}
-			onEpisodeChange={handleEpisodeSelect}
-			onTimeUpdate={handleTimeUpdate}
-			onEnded={handleEnded}
-			onError={handlePlayerError}
-			onReturn={goBack}
-			{availableSources}
-			onSourceChange={handleSourceChange}
-			onDownload={canDownload ? downloadEpisode : undefined}
-			downloadStarted={Boolean(downloadCurrent)}
-		/>
-	{:else if showSourceOverlay && overlaySubject}
-		<div class="h-full w-full"></div>
-	{:else}
-		<div
-			class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black px-6 text-center text-white"
-		>
-			<p class="text-[15px] font-semibold">暂无视频源</p>
-			<button
-				type="button"
-				class="player-chrome press mt-2 h-9 rounded-full bg-[var(--player-chrome)] px-5 text-[13px] font-medium text-white/85 hover:bg-white/14 hover:text-white"
-				onclick={goBack}
-			>
-				返回
-			</button>
-		</div>
-	{/if}
+	<VideoPlayer
+		src={playerSrc}
+		type={playerType}
+		autoplay={autoplayEnabled}
+		poster={cover}
+		{initialPosition}
+		{title}
+		{episodes}
+		{currentEpisodeIndex}
+		{currentSourceIndex}
+		showFullscreenButton={isDesktop}
+		resolving={loading}
+		{recovery}
+		onEpisodeChange={handleEpisodeSelect}
+		onTimeUpdate={handleTimeUpdate}
+		onEnded={handleEnded}
+		onError={handlePlayerError}
+		onReturn={goBack}
+		{availableSources}
+		onSourceChange={handleSourceChange}
+		onDownload={canDownload ? downloadEpisode : undefined}
+		downloadStarted={Boolean(downloadCurrent)}
+	/>
 </div>
 
 <VideoSourceOverlay

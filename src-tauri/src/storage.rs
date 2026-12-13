@@ -36,6 +36,14 @@ pub struct HistoryItem {
     pub episode: Option<String>,
     #[serde(alias = "episode_index")]
     pub episode_index: Option<i32>,
+    /// The Kazumi rule the episode was opened with, and that episode's page
+    /// URL: together with the subject they are enough to reopen the 番剧 panel
+    /// on the same episode. Defaulted so records written before the fields
+    /// existed still load.
+    #[serde(default)]
+    pub rule_id: Option<String>,
+    #[serde(default)]
+    pub episode_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -332,6 +340,8 @@ mod tests {
             cover: None,
             episode: episode.map(str::to_owned),
             episode_index: None,
+            rule_id: None,
+            episode_url: None,
         }
     }
 
@@ -387,20 +397,35 @@ mod tests {
         let item = history_item("a", None);
         let item = HistoryItem {
             episode_index: Some(3),
+            rule_id: Some("kz-anime".to_owned()),
+            episode_url: Some("https://example.test/play/3".to_owned()),
             ..item
         };
 
         let json = serde_json::to_string(&item).unwrap();
         assert!(json.contains("\"episodeIndex\":3"), "{json}");
+        assert!(json.contains("\"ruleId\":\"kz-anime\""), "{json}");
+        assert!(
+            json.contains("\"episodeUrl\":\"https://example.test/play/3\""),
+            "{json}"
+        );
         let restored: HistoryItem = serde_json::from_str(&json).unwrap();
         assert_eq!(restored.episode_index, Some(3));
+        assert_eq!(restored.rule_id.as_deref(), Some("kz-anime"));
+        assert_eq!(
+            restored.episode_url.as_deref(),
+            Some("https://example.test/play/3")
+        );
 
-        // Files written before the camelCase rename still deserialize.
+        // Files written before the camelCase rename still deserialize, and
+        // files written before the resume fields existed get `None`.
         let legacy: HistoryItem = serde_json::from_str(
             r#"{"id":"a","title":"t","source":"s","cover":null,"episode":null,"episode_index":3}"#,
         )
         .unwrap();
         assert_eq!(legacy.episode_index, Some(3));
+        assert_eq!(legacy.rule_id, None);
+        assert_eq!(legacy.episode_url, None);
     }
 
     #[test]

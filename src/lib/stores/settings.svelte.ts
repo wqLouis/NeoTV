@@ -4,6 +4,9 @@ import { applyUiScale, clampUiScale, UI_SCALE_DEFAULT } from '#lib/utils/ui-scal
 
 export type EffectsProfile = 'auto' | 'on' | 'off';
 
+/** How the picture fills the player: letterbox, crop, or stretch. */
+export type FitMode = 'contain' | 'cover' | 'fill';
+
 export interface Settings {
 	selectedApis: string[];
 	customApis: ApiSite[];
@@ -21,6 +24,8 @@ export interface Settings {
 	uiScale: number;
 	/** Force the desktop sidebar on a touch device; off keeps the tablet rails. */
 	desktopLayout: boolean;
+	/** How the picture fills the player; one choice for every film. */
+	fit: FitMode;
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -38,7 +43,8 @@ const DEFAULT_SETTINGS: Settings = {
 	reduceEffects: 'auto',
 	useSystemDecorations: false,
 	uiScale: UI_SCALE_DEFAULT,
-	desktopLayout: false
+	desktopLayout: false,
+	fit: 'contain'
 };
 
 export const WEBKITGTK_LINUX =
@@ -110,6 +116,13 @@ function createSettingsStore() {
 		},
 		get desktopLayout() {
 			return settings.desktopLayout;
+		},
+		get fit() {
+			return settings.fit;
+		},
+		setFit(value: FitMode) {
+			settings.fit = value;
+			save();
 		},
 		setDesktopLayout(enabled: boolean) {
 			settings.desktopLayout = enabled;
@@ -229,7 +242,8 @@ function createSettingsStore() {
 					followSystemAccent: settings.followSystemAccent,
 					reduceEffects: settings.reduceEffects,
 					useSystemDecorations: settings.useSystemDecorations,
-					uiScale: settings.uiScale
+					uiScale: settings.uiScale,
+					fit: settings.fit
 				},
 				null,
 				2

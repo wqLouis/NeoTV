@@ -62,7 +62,7 @@ const BANGUMI_USER_AGENT: &str = "NeoTV/0.2 (anime; +https://github.com/wqLouis/
 
 /// Answers are cached for ten minutes, the same lifetime the URL-keyed API
 /// cache gives every other discovery response.
-const CACHE_TTL_SECS: u64 = 600;
+const CACHE_TTL_SECS: u64 = 7_200;
 
 /// One request's budget: long enough for a slow bgm.tv answer, short enough
 /// that the webview's own deadline (`withDeadline` in the frontend) still has
@@ -578,8 +578,15 @@ fn cache_key(method: Method, url: &str, body: Option<&Value>) -> String {
     format!("bangumi:v1:{method} {url} {digest}")
 }
 
-/// A previously validated answer.
-async fn cached_answer<T: DeserializeOwned>(key: &str) -> Option<T> {
+/// A previously validated answer, unless the caller asked for a fresh one.
+///
+/// A manual refresh skips this *read* only: [`remember`] still stores the new
+/// answer under the same key and TTL, so the next launch opens warm again.
+async fn cached_answer<T: DeserializeOwned>(key: &str, refresh: bool) -> Option<T> {
+    if refresh {
+        return None;
+    }
+
     let entry = cache::get(key).await?;
     let text = entry.text()?;
     match serde_json::from_str(text) {
@@ -592,7 +599,7 @@ async fn cached_answer<T: DeserializeOwned>(key: &str) -> Option<T> {
 }
 
 /// Stores an answer. Only ever called after the payload was parsed and
-/// validated: a refusal stored for ten minutes outlives the reason it happened.
+/// validated: a refusal stored for two hours outlives the reason it happened.
 async fn remember<T: Serialize>(key: &str, value: &T) {
     let Ok(body) = serde_json::to_vec(value) else {
         warn!("Cannot serialise the answer for {key}");
@@ -663,10 +670,14 @@ async fn fetch_json(
 // ---------------------------------------------------------------------------
 
 /// The trending grid: `next.bgm.tv` first, the Kazumi mirror when it refuses.
-pub async fn trending(limit: usize, offset: usize) -> BangumiResult<Vec<BangumiSubject>> {
+pub async fn trending(
+    limit: usize,
+    offset: usize,
+    refresh: bool,
+) -> BangumiResult<Vec<BangumiSubject>> {
     let url = format!("{TRENDING_URL}?type=2&limit={limit}&offset={offset}");
     let key = cache_key(Method::GET, &url, None);
-    if let Some(subjects) = cached_answer(&key).await {
+    if let Some(subjects) = cached_answer(&key, refresh).await {
         return Ok(subjects);
     }
 
@@ -685,15 +696,19 @@ pub async fn trending(limit: usize, offset: usize) -> BangumiResult<Vec<BangumiS
         Err(err) => warn!("bgm.tv trending unavailable ({err}), trying the mirror"),
     }
 
-    trending_from_mirror(limit, offset).await
+    trending_from_mirror(limit, offset, refresh).await
 }
 
 /// The mirror answers a bare array, or the trending envelope when it is an
 /// older deployment, both under the next shape.
-async fn trending_from_mirror(limit: usize, offset: usize) -> BangumiResult<Vec<BangumiSubject>> {
+async fn trending_from_mirror(
+    limit: usize,
+    offset: usize,
+    refresh: bool,
+) -> BangumiResult<Vec<BangumiSubject>> {
     let url = format!("{MIRROR_POPULAR_URL}?limit={limit}&offset={offset}");
     let key = cache_key(Method::GET, &url, None);
-    if let Some(subjects) = cached_answer(&key).await {
+    if let Some(subjects) = cached_answer(&key, refresh).await {
         return Ok(subjects);
     }
 
@@ -712,9 +727,9 @@ async fn trending_from_mirror(limit: usize, offset: usize) -> BangumiResult<Vec<
 }
 
 /// The weekly schedule, always seven rows in bgm.tv's own weekday order.
-pub async fn calendar() -> BangumiResult<Vec<CalendarDay>> {
+pub async fn calendar(refresh: bool) -> BangumiResult<Vec<CalendarDay>> {
     let key = cache_key(Method::GET, CALENDAR_URL, None);
-    if let Some(days) = cached_answer(&key).await {
+    if let Some(days) = cached_answer(&key, refresh).await {
         return Ok(days);
     }
 
@@ -755,11 +770,11 @@ pub async fn calendar() -> BangumiResult<Vec<CalendarDay>> {
 
 /// Subject search: the browse grid (empty keyword, filters only) and the
 /// keyword box are the same request.
-pub async fn search(query: &SearchQuery) -> BangumiResult<Vec<BangumiSubject>> {
+pub async fn search(query: &SearchQuery, refresh: bool) -> BangumiResult<Vec<BangumiSubject>> {
     let body = query.body();
     let url = format!("{SEARCH_URL}?limit={}&offset={}", query.limit, query.offset);
     let key = cache_key(Method::POST, &url, Some(&body));
-    if let Some(subjects) = cached_answer(&key).await {
+    if let Some(subjects) = cached_answer(&key, refresh).await {
         return Ok(subjects);
     }
 
@@ -774,10 +789,10 @@ pub async fn search(query: &SearchQuery) -> BangumiResult<Vec<BangumiSubject>> {
 }
 
 /// One entry, for the detail sheet.
-pub async fn subject(id: u32) -> BangumiResult<BangumiSubject> {
+pub async fn subject(id: u32, refresh: bool) -> BangumiResult<BangumiSubject> {
     let url = format!("{SUBJECT_URL}/{id}");
     let key = cache_key(Method::GET, &url, None);
-    if let Some(subject) = cached_answer(&key).await {
+    if let Some(subject) = cached_answer(&key, refresh).await {
         return Ok(subject);
     }
 
@@ -793,17 +808,24 @@ pub async fn subject(id: u32) -> BangumiResult<BangumiSubject> {
 // Commands
 // ---------------------------------------------------------------------------
 
+/// `refresh` is the manual 刷新: skip the cached copy, store the fresh one.
 #[tauri::command]
 pub async fn bangumi_trending(
     limit: Option<usize>,
     offset: Option<usize>,
+    refresh: Option<bool>,
 ) -> BangumiResult<Vec<BangumiSubject>> {
-    trending(limit.unwrap_or(DEFAULT_TRENDING_LIMIT), offset.unwrap_or(0)).await
+    trending(
+        limit.unwrap_or(DEFAULT_TRENDING_LIMIT),
+        offset.unwrap_or(0),
+        refresh.unwrap_or(false),
+    )
+    .await
 }
 
 #[tauri::command]
-pub async fn bangumi_calendar() -> BangumiResult<Vec<CalendarDay>> {
-    calendar().await
+pub async fn bangumi_calendar(refresh: Option<bool>) -> BangumiResult<Vec<CalendarDay>> {
+    calendar(refresh.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -815,6 +837,7 @@ pub async fn bangumi_search(
     year: Option<u16>,
     limit: Option<usize>,
     offset: Option<usize>,
+    refresh: Option<bool>,
 ) -> BangumiResult<Vec<BangumiSubject>> {
     let query = SearchQuery {
         keyword: keyword.unwrap_or_default(),
@@ -829,12 +852,12 @@ pub async fn bangumi_search(
         offset: offset.unwrap_or(0),
     };
 
-    search(&query).await
+    search(&query, refresh.unwrap_or(false)).await
 }
 
 #[tauri::command]
-pub async fn bangumi_subject(id: u32) -> BangumiResult<BangumiSubject> {
-    subject(id).await
+pub async fn bangumi_subject(id: u32, refresh: Option<bool>) -> BangumiResult<BangumiSubject> {
+    subject(id, refresh.unwrap_or(false)).await
 }
 
 #[cfg(test)]

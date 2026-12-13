@@ -27,10 +27,16 @@ use crate::storage::{
     self, FavouriteItem, HistoryItem, PinnedFilter, PinsStorage, SpeedCacheStorage,
 };
 
-/// API responses are cheap to reproduce, so they are cached briefly.
-const API_CACHE_TTL_SECS: u64 = 600;
-/// Images and other static assets live longer.
-const ASSET_CACHE_TTL_SECS: u64 = 3600;
+/// API responses are cached for two hours. The catalogues behind them (douban
+/// charts, AppleCMS search indexes) change on the scale of hours, and a viewer
+/// who opens the app in the evening should not pay for the same list twice —
+/// ten minutes meant almost every launch re-fetched the discover page.
+const API_CACHE_TTL_SECS: u64 = 7_200;
+/// Assets have no lifetime at all: a zero TTL means "immortal", so a poster
+/// stays cached until the disk tier fills up and the LRU prune evicts it — the
+/// oldest last use goes first. Covers are the bulk of the bytes an app launch
+/// would otherwise re-download, and a clock must never throw them away.
+const IMMORTAL_CACHE_TTL_SECS: u64 = 0;
 /// Upper bound for a response that is worth caching.
 const MAX_CACHED_BODY_BYTES: usize = 5 * 1024 * 1024;
 /// Hard ceiling on a whole command. The per-request deadline is the real limit;
@@ -133,7 +139,7 @@ pub async fn make_http_request(options: HttpRequestOptions) -> Result<HttpRespon
 /// Whether a request may be answered from — and stored in — the URL-keyed cache.
 ///
 /// The caller may opt out (`cache: false`) when it validates the payload itself:
-/// a refusal served as `200` would otherwise sit in both tiers for ten minutes.
+/// a refusal served as `200` would otherwise sit in both tiers for two hours.
 fn is_cacheable_request(options: &HttpRequestOptions) -> bool {
     options.cache
         && options
@@ -159,7 +165,7 @@ pub async fn fetch_url(url: String, referer: Option<String>) -> Result<String, S
         &url,
         data.clone(),
         content_type.clone(),
-        ASSET_CACHE_TTL_SECS,
+        IMMORTAL_CACHE_TTL_SECS,
     )
     .await;
 

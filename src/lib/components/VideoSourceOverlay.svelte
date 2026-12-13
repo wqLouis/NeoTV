@@ -62,10 +62,8 @@
 	/* Douban's abstract endpoint fills the metadata the list APIs omit. */
 	let abstract = $state<DoubanAbstract | null>(null);
 	let descriptionOpen = $state(false);
-	/* A few of the fuzzy matches stay visible while the fold is closed: an
-	   otherwise empty list pane reads as a broken sheet, and these rows are the
-	   evidence that the search did return something. */
-	const FOLD_PREVIEW = 5;
+	/* The phone's one disclosure over 导演/主演/简介/短评. */
+	let copyOpen = $state(false);
 	/* The fuzzy tail of a title search starts folded. */
 	let foldOpen = $state(false);
 
@@ -156,6 +154,13 @@
 	);
 	const cast = $derived(abstract?.actors?.length ? abstract.actors : (item?.actors ?? []));
 	const score = $derived(abstract?.rate || item?.rate || item?.score || '');
+	/* Nothing to disclose: the sheet then ends on the list. */
+	const hasCopy = $derived(
+		directors.length > 0 ||
+			cast.length > 0 ||
+			Boolean(selectedDescription) ||
+			Boolean(abstract?.quote)
+	);
 
 	async function loadAbstract(id: string) {
 		abstract = null;
@@ -177,12 +182,20 @@
 	$effect(() => {
 		const dialog = dialogEl;
 		if (!dialog) return;
-		if (open) showDialog(dialog);
-		else hideDialog(dialog);
+		if (open) {
+			showDialog(dialog);
+			/* Park focus on the panel. Left to the browser, the sheet opened with a
+			   focus ring on 关闭, which reads as a highlighted action the viewer
+			   never chose. Tab still reaches every control. */
+			dialog.querySelector<HTMLElement>('[data-panel]')?.focus({ preventScroll: true });
+		} else {
+			hideDialog(dialog);
+		}
 	});
 
 	$effect(() => {
 		if (open && item) {
+			copyOpen = false;
 			loadCache();
 			searchSources(item.title);
 			void loadAbstract(item.id);
@@ -195,6 +208,7 @@
 				groupedResults = [];
 				abstract = null;
 				loading = false;
+				copyOpen = false;
 			}, 240);
 			return () => clearTimeout(timer);
 		}
@@ -227,6 +241,15 @@
 	);
 	/* With no exact-title rows there is nothing to fold them behind. */
 	const foldExpanded = $derived(foldOpen || primaryGroups.length === 0);
+	/* One line of matches in a 44rem pane reads as a broken sheet, so a short
+	   answer gets a short sheet. Both heights are fixed: the panel never animates
+	   its height, which is what used to replay a stale value and flicker. */
+	const sheetRows = $derived(primaryGroups.length + (foldExpanded ? otherGroups.length : 0));
+	const sheetHeight = $derived(
+		sheetRows <= 6
+			? 'h-[min(30rem,calc(var(--app-h)-3rem))]'
+			: 'h-[min(44rem,calc(var(--app-h)-3rem))]'
+	);
 
 	/* Emphasis is earned: only a list actually ranked by measured speeds may
 	   tint its first row or call it 最快. */
@@ -394,7 +417,9 @@
 >
 	{#if item}
 		<div
-			class="flex h-auto max-h-[min(44rem,calc(var(--app-h)-3rem))] min-h-[min(30rem,calc(var(--app-h)-3rem))] flex-col overflow-hidden rounded-[18px] border border-sep/80 bg-elev text-label shadow-float max-lg:h-full max-lg:max-h-none max-lg:min-h-0 max-lg:rounded-none max-lg:border-0"
+			class="flex {sheetHeight} flex-col overflow-hidden rounded-[18px] border border-sep/80 bg-elev text-label shadow-float focus-visible:outline-none max-lg:h-full max-lg:max-h-none max-lg:rounded-none max-lg:border-0"
+			data-panel
+			tabindex="-1"
 		>
 			<header
 				class="flex items-center gap-3 border-b border-sep/60 px-5 py-3 max-lg:pt-[max(0.75rem,var(--safe-top))]"
@@ -409,7 +434,7 @@
 					aria-pressed={isFavorited}
 					aria-label={isFavorited ? '取消收藏' : '添加到收藏'}
 					onclick={handleToggleFavorite}
-					class="tap press grid size-7 place-items-center rounded-full bg-fill text-label-2 transition-colors hover:text-label max-lg:size-9"
+					class="tap press grid size-7 place-items-center rounded-full bg-fill text-label-2 transition-colors hover:text-label max-lg:size-9 max-md:hidden"
 				>
 					<Heart class="size-4 {isFavorited ? 'fill-accent text-accent' : ''}" aria-hidden="true" />
 				</button>
@@ -417,7 +442,7 @@
 					type="button"
 					aria-label="关闭"
 					onclick={() => dialogEl && hideDialog(dialogEl)}
-					class="tap press grid size-7 place-items-center rounded-full bg-fill text-label-2 transition-colors hover:text-label max-lg:size-9"
+					class="tap press grid size-7 place-items-center rounded-full bg-fill text-label-2 transition-colors hover:text-label max-lg:size-9 max-md:size-11"
 				>
 					<X class="size-4" aria-hidden="true" />
 				</button>
@@ -426,8 +451,56 @@
 			<div
 				class="scrollbar-hide flex min-h-0 flex-1 flex-col max-md:block max-md:overflow-y-auto max-md:overscroll-contain md:flex-row"
 			>
+				<!--
+					Phone: the title page compressed to one block, so the 线路 list sits in
+					the first viewport instead of two screens down. The heart moves here
+					from the toolbar, where it stays on tablet and desktop.
+				-->
+				<div class="flex items-start gap-3 border-b border-sep/60 px-5 pt-4 pb-3 md:hidden">
+					<div class="aspect-2/3 w-14 shrink-0 overflow-hidden rounded-[6px] bg-fill-2">
+						{#if item.cover_url || item.cover}
+							<CachedImage
+								src={item.cover_url || item.cover}
+								alt={item.title}
+								class="size-full object-cover"
+								referer="https://movie.douban.com/"
+								lazy={false}
+							/>
+						{:else}
+							<div class="grid size-full place-items-center text-label-4">
+								<FilmSlate class="size-4" aria-hidden="true" />
+							</div>
+						{/if}
+					</div>
+					<div class="min-w-0 flex-1 pt-0.5">
+						<h2 class="text-title-2 text-balance text-label">{item.title}</h2>
+						{#if score}
+							<p class="mt-1 text-caption text-label-2">
+								豆瓣 <span class="tnum font-semibold text-label">{score}</span>
+							</p>
+						{/if}
+						{#if meta}
+							<p class="mt-1 text-caption leading-snug text-label-3">{meta}</p>
+						{/if}
+					</div>
+					<button
+						type="button"
+						aria-pressed={isFavorited}
+						aria-label={isFavorited ? '取消收藏' : '添加到收藏'}
+						onclick={handleToggleFavorite}
+						class="tap press grid size-11 shrink-0 place-items-center rounded-full bg-fill text-label-2 transition-colors hover:text-label"
+					>
+						<Heart
+							class="size-4 {isFavorited ? 'fill-accent text-accent' : ''}"
+							aria-hidden="true"
+						/>
+					</button>
+				</div>
+
 				<!-- Detail column: the poster is the card, the copy sits on its fade. -->
-				<div class="relative min-w-0 shrink-0 border-sep/60 md:w-[17rem] md:border-r lg:w-[19rem]">
+				<div
+					class="relative min-w-0 shrink-0 border-sep/60 max-md:hidden md:w-[17rem] md:border-r lg:w-[19rem]"
+				>
 					<div
 						class="custom-scroll h-full min-h-0 overflow-y-auto overscroll-contain max-md:h-auto max-md:overflow-visible"
 						use:scrollEdge={{ onchange: (state) => (detailFade = state) }}
@@ -463,54 +536,7 @@
 						</div>
 
 						<div class="px-5 py-5">
-							{#if directors.length > 0}
-								<p class="line-clamp-2 text-caption text-label-2">
-									导演 {directors.join(' / ')}
-								</p>
-							{/if}
-							{#if cast.length > 0}
-								<p class="mt-1 line-clamp-2 text-caption text-label-2">
-									主演 {cast.slice(0, 3).join(' / ')}
-								</p>
-							{/if}
-
-							{#if selectedDescription}
-								<section class="mt-4">
-									<h3 class="mb-1.5 text-caption font-medium text-label-3">简介</h3>
-									<p
-										class="text-caption leading-relaxed whitespace-pre-line text-label-2 {descriptionOpen
-											? ''
-											: 'line-clamp-6'}"
-									>
-										{selectedDescription}
-									</p>
-									{#if !descriptionOpen && selectedDescription.length > 180}
-										<button
-											type="button"
-											onclick={() => (descriptionOpen = true)}
-											class="press mt-1 text-caption font-medium text-accent-text"
-										>
-											展开
-										</button>
-									{/if}
-								</section>
-							{/if}
-
-							{#if abstract?.quote}
-								<section class="mt-4">
-									<h3 class="mb-1.5 text-caption font-medium text-label-3">豆瓣短评</h3>
-									<blockquote
-										class="rounded-tile bg-fill/60 p-3 text-caption leading-relaxed text-label-2"
-									>
-										{abstract.quote.content}
-										{#if abstract.quote.author}
-											<footer class="mt-1 text-caption-2 text-label-3">
-												— {abstract.quote.author}
-											</footer>
-										{/if}
-									</blockquote>
-								</section>
-							{/if}
+							{@render longformCopy()}
 						</div>
 					</div>
 
@@ -540,7 +566,7 @@
 					     so it never lands over the 线路 heading or travels with the list. -->
 					<div class="relative min-h-0 min-w-0 flex-1 max-md:min-h-0">
 						<div
-							class="custom-scroll scrollbar-hide h-full min-h-0 overflow-y-auto overscroll-contain px-3 pb-[max(1rem,var(--safe-bottom))] max-md:h-auto max-md:overflow-visible"
+							class="custom-scroll scrollbar-hide h-full min-h-0 overflow-y-auto overscroll-contain px-3 pb-2 max-md:h-auto max-md:overflow-visible md:pb-[max(1rem,var(--safe-bottom))]"
 							use:scrollEdge={{ onchange: (state) => (sourceFade = state) }}
 						>
 							{#if loading}
@@ -600,7 +626,7 @@
 												type="button"
 												aria-expanded={foldExpanded}
 												onclick={() => (foldOpen = !foldOpen)}
-												class="press flex w-full items-center gap-2 rounded-tile px-2.5 py-2 text-left text-footnote text-label-2 transition-colors hover:bg-fill/60 hover:text-label"
+												class="press flex w-full items-center gap-2 rounded-tile px-2.5 py-2 text-left text-footnote text-label-2 transition-colors hover:bg-fill/60 hover:text-label max-md:min-h-11"
 											>
 												<span class="font-medium">其他相似结果</span>
 												<span class="tnum text-label-3">{otherGroups.length}</span>
@@ -613,11 +639,13 @@
 													aria-hidden="true"
 												/>
 											</button>
-											<ul class="mt-1.5 space-y-1.5">
-												{#each foldExpanded ? otherGroups : otherGroups.slice(0, FOLD_PREVIEW) as group (group.id)}
-													{@render sourceRow(group, false)}
-												{/each}
-											</ul>
+											{#if foldExpanded}
+												<ul class="mt-1.5 space-y-1.5">
+													{#each otherGroups as group (group.id)}
+														{@render sourceRow(group, false)}
+													{/each}
+												</ul>
+											{/if}
 										</li>
 									{/if}
 								</ul>
@@ -638,10 +666,86 @@
 						></div>
 					</div>
 				</div>
+
+				<!-- Phone: the long-form copy follows the list, closed by default. -->
+				<div class="px-2 pb-[max(1rem,var(--safe-bottom))] md:hidden">
+					{#if hasCopy}
+						<div class="mt-1 border-t border-sep/60 pt-1">
+							<button
+								type="button"
+								aria-expanded={copyOpen}
+								onclick={() => (copyOpen = !copyOpen)}
+								class="press flex min-h-11 w-full items-center gap-2 rounded-tile px-3 text-left text-footnote font-medium text-label-2 transition-colors hover:bg-fill/60 hover:text-label"
+							>
+								<span>{copyOpen ? '收起简介' : '展开简介'}</span>
+								<CaretDown
+									size={10}
+									weight="bold"
+									class="ml-auto shrink-0 text-label-3 transition-[rotate] duration-(--dur-2) ease-(--ease-standard) {copyOpen
+										? 'rotate-180'
+										: ''}"
+									aria-hidden="true"
+								/>
+							</button>
+							{#if copyOpen}
+								<div class="px-3 pt-2 pb-3">
+									{@render longformCopy()}
+								</div>
+							{/if}
+						</div>
+					{/if}
+				</div>
 			</div>
 		</div>
 	{/if}
 </dialog>
+
+<!--
+	The long-form copy, shared by the desktop pane and the phone disclosure, so the
+	two layouts cannot drift.
+-->
+{#snippet longformCopy()}
+	{#if directors.length > 0}
+		<p class="line-clamp-2 text-caption text-label-2">导演 {directors.join(' / ')}</p>
+	{/if}
+	{#if cast.length > 0}
+		<p class="mt-1 line-clamp-2 text-caption text-label-2">主演 {cast.slice(0, 3).join(' / ')}</p>
+	{/if}
+
+	{#if selectedDescription}
+		<section class="mt-4">
+			<h3 class="mb-1.5 text-caption font-medium text-label-3">简介</h3>
+			<p
+				class="text-caption leading-relaxed whitespace-pre-line text-label-2 {descriptionOpen
+					? ''
+					: 'line-clamp-6'}"
+			>
+				{selectedDescription}
+			</p>
+			{#if !descriptionOpen && selectedDescription.length > 180}
+				<button
+					type="button"
+					onclick={() => (descriptionOpen = true)}
+					class="press mt-1 text-caption font-medium text-accent-text max-md:inline-flex max-md:min-h-11 max-md:items-center"
+				>
+					展开
+				</button>
+			{/if}
+		</section>
+	{/if}
+
+	{#if abstract?.quote}
+		<section class="mt-4">
+			<h3 class="mb-1.5 text-caption font-medium text-label-3">豆瓣短评</h3>
+			<blockquote class="rounded-tile bg-fill/60 p-3 text-caption leading-relaxed text-label-2">
+				{abstract.quote.content}
+				{#if abstract.quote.author}
+					<footer class="mt-1 text-caption-2 text-label-3">— {abstract.quote.author}</footer>
+				{/if}
+			</blockquote>
+		</section>
+	{/if}
+{/snippet}
 
 <!-- One row, shared by the film's own results and the folded tail, so they cannot drift. -->
 {#snippet sourceRow(group: SearchGroup, emphasized: boolean)}
@@ -718,7 +822,7 @@
 						{formatSpeed(best.speedMs)}
 					</span>
 					<span
-						class="press grid size-8 place-items-center rounded-full bg-label text-bg transition-opacity"
+						class="press grid size-8 place-items-center rounded-full bg-label text-bg transition-opacity max-md:size-11"
 					>
 						<Play class="size-3.5 fill-current" aria-hidden="true" />
 					</span>

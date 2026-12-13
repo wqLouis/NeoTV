@@ -2,8 +2,9 @@
 	import { enableLightDismissFallback, hideDialog, showDialog } from '#lib/utils/dialog';
 	import { scrollEdge } from '#lib/actions/scroll-edge';
 	import { tick } from 'svelte';
-	import { Check, X } from 'phosphor-svelte';
+	import { Check, DownloadSimple, X } from 'phosphor-svelte';
 	import SegmentedControl from '#lib/ui/SegmentedControl.svelte';
+	import { settingsStore, type FitMode } from '#lib/stores/settings.svelte';
 
 	interface Episode {
 		episode: string;
@@ -29,6 +30,8 @@
 		onPlaybackRateChange: (rate: number) => void;
 		onSourceChange?: (source: Source) => void;
 		onEpisodeSelect: (episode: Episode, index: number) => void;
+		onDownload?: () => void;
+		downloadStarted?: boolean;
 	}
 
 	let {
@@ -43,13 +46,22 @@
 		onClose,
 		onPlaybackRateChange,
 		onSourceChange,
-		onEpisodeSelect
+		onEpisodeSelect,
+		onDownload,
+		downloadStarted = false
 	}: Props = $props();
 
 	let dialogEl = $state<HTMLDialogElement | null>(null);
 	let bodyEl = $state<HTMLDivElement | null>(null);
 	let episodesEl = $state<HTMLElement | null>(null);
 	let bodyEdges = $state({ start: false, end: false });
+
+	/* The sheet writes the setting itself: no props, and 设置 always agrees. */
+	const FIT_OPTIONS: { value: FitMode; label: string }[] = [
+		{ value: 'contain', label: '适应' },
+		{ value: 'cover', label: '裁切' },
+		{ value: 'fill', label: '拉伸' }
+	];
 
 	const speeds = $derived(
 		speedOptions.map((speed) => ({
@@ -143,6 +155,23 @@
 					<p class="mt-0.5 truncate text-[11px] text-label-3">{metaLine}</p>
 				{/if}
 			</div>
+			{#if onDownload}
+				<!-- The film's one action lives beside the sheet's close, not in a row of
+				     header chips that all reopen this same panel. -->
+				<button
+					type="button"
+					class="tap press grid size-7 shrink-0 place-items-center rounded-full text-label-2 transition-colors hover:bg-fill hover:text-label"
+					onclick={onDownload}
+					aria-label={downloadStarted ? '本集已加入下载，打开下载列表' : '下载本集'}
+					title={downloadStarted ? '已加入下载' : '下载本集'}
+				>
+					{#if downloadStarted}
+						<Check class="size-3.5 text-accent" weight="bold" aria-hidden="true" />
+					{:else}
+						<DownloadSimple class="size-3.5" aria-hidden="true" />
+					{/if}
+				</button>
+			{/if}
 			<button
 				type="button"
 				class="tap press grid size-7 shrink-0 place-items-center rounded-full text-label-2 transition-colors hover:bg-fill hover:text-label"
@@ -171,6 +200,18 @@
 					options={speeds}
 					value={String(playbackRate)}
 					onchange={(next) => onPlaybackRateChange(Number(next))}
+				/>
+			</section>
+
+			<section aria-labelledby="player-fit-title">
+				<h3 id="player-fit-title" class="mb-2 text-[11px] font-semibold text-label-3">画面</h3>
+				<SegmentedControl
+					label="画面"
+					size="sm"
+					class="w-full"
+					options={FIT_OPTIONS}
+					value={settingsStore.fit}
+					onchange={(next) => settingsStore.setFit(next)}
 				/>
 			</section>
 

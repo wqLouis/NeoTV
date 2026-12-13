@@ -36,32 +36,32 @@ would in Kazumi, and the other rules in the fan-out keep their results.
 
 Fields (Kazumi names, JSON keys):
 
-| key                | type                 | notes                                                     |
-| ------------------ | -------------------- | --------------------------------------------------------- |
-| `api`              | string               | rule API level, `"1"`..`"10"`; do not reject unknown       |
-| `type`             | string               | `"anime"`                                                 |
-| `name`             | string               | unique id = lowercased name (Kazumi `pluginNameKey`)       |
-| `version`          | string               |                                                           |
-| `muliSources`      | bool (sic)           | Kazumi spelling, keep it                                  |
-| `useWebview`       | bool                 | legacy, stored only                                       |
-| `useNativePlayer`  | bool                 | legacy, stored only                                       |
-| `usePost`          | bool                 | XPath search uses POST form instead of GET                |
-| `useLegacyParser`  | bool                 | legacy, stored only                                       |
-| `adBlocker`        | bool                 | stored only                                               |
-| `userAgent`        | string               | UA for search/chapter/media requests; `""` = app default  |
-| `baseURL`          | string               | base for relative `href`s                                 |
-| `searchURL`        | string               | `@keyword` placeholder, query part becomes POST form body |
-| `searchList`       | string               | XPath, document context                                   |
-| `searchName`       | string               | XPath, **item context**, relative                         |
-| `searchResult`     | string               | XPath, item context; the matched element's `href` is used |
-| `chapterRoads`     | string               | XPath, document context                                   |
-| `chapterResult`    | string               | XPath, road context; `href` + text                        |
-| `referer`          | string               | playback referer                                          |
-| `searchMode`       | `"xpath"` \| `"api"` | default `xpath`                                           |
-| `chapterMode`      | `"xpath"` \| `"api"` | default `xpath`                                           |
-| `searchApiConfig`  | object               | see below                                                 |
-| `chapterApiConfig` | object               | see below                                                 |
-| `antiCrawlerConfig`| object               | captcha detection only                                    |
+| key                 | type                 | notes                                                     |
+| ------------------- | -------------------- | --------------------------------------------------------- |
+| `api`               | string               | rule API level, `"1"`..`"10"`; do not reject unknown      |
+| `type`              | string               | `"anime"`                                                 |
+| `name`              | string               | unique id = lowercased name (Kazumi `pluginNameKey`)      |
+| `version`           | string               |                                                           |
+| `muliSources`       | bool (sic)           | Kazumi spelling, keep it                                  |
+| `useWebview`        | bool                 | legacy, stored only                                       |
+| `useNativePlayer`   | bool                 | legacy, stored only                                       |
+| `usePost`           | bool                 | XPath search uses POST form instead of GET                |
+| `useLegacyParser`   | bool                 | legacy, stored only                                       |
+| `adBlocker`         | bool                 | stored only                                               |
+| `userAgent`         | string               | UA for search/chapter/media requests; `""` = app default  |
+| `baseURL`           | string               | base for relative `href`s                                 |
+| `searchURL`         | string               | `@keyword` placeholder, query part becomes POST form body |
+| `searchList`        | string               | XPath, document context                                   |
+| `searchName`        | string               | XPath, **item context**, relative                         |
+| `searchResult`      | string               | XPath, item context; the matched element's `href` is used |
+| `chapterRoads`      | string               | XPath, document context                                   |
+| `chapterResult`     | string               | XPath, road context; `href` + text                        |
+| `referer`           | string               | playback referer                                          |
+| `searchMode`        | `"xpath"` \| `"api"` | default `xpath`                                           |
+| `chapterMode`       | `"xpath"` \| `"api"` | default `xpath`                                           |
+| `searchApiConfig`   | object               | see below                                                 |
+| `chapterApiConfig`  | object               | see below                                                 |
+| `antiCrawlerConfig` | object               | captcha detection only                                    |
 
 ### `searchApiConfig` / `chapterApiConfig`
 
@@ -70,9 +70,18 @@ Mirror Kazumi `lib/plugins/api_rule_config.dart` and
 
 ```jsonc
 {
-  "request": { "method": "GET", "url": "...@keyword...", "headers": {}, "query": {}, "bodyType": "none|json|form", "body": null },
-  "listPath": "$.list[*]", "namePath": "$.name", "sourcePath": "$.id",
-  "sourceTemplate": "https://host/anime/@source.html"
+	"request": {
+		"method": "GET",
+		"url": "...@keyword...",
+		"headers": {},
+		"query": {},
+		"bodyType": "none|json|form",
+		"body": null
+	},
+	"listPath": "$.list[*]",
+	"namePath": "$.name",
+	"sourcePath": "$.id",
+	"sourceTemplate": "https://host/anime/@source.html"
 }
 ```
 
@@ -121,13 +130,13 @@ truth; the preview path deliberately keeps no cache.
 fallback and caching, because the pooled HTTP client and the tiered response
 cache already live in the backend.
 
-| call | endpoint |
-| --- | --- |
-| trending | `https://next.bgm.tv/p1/trending/subjects?type=2&limit=&offset=` |
-| calendar | `https://next.bgm.tv/p1/calendar` |
-| search | `https://api.bgm.tv/v0/search/subjects?limit=&offset=` (POST, JSON body) |
-| subject | `https://next.bgm.tv/p1/subjects/{id}` |
-| trending fallback | `https://api.kazumi.fyi/kazumi/v1/popular/subjects?limit=&offset=` |
+| call              | endpoint                                                                 |
+| ----------------- | ------------------------------------------------------------------------ |
+| trending          | `https://next.bgm.tv/p1/trending/subjects?type=2&limit=&offset=`         |
+| calendar          | `https://next.bgm.tv/p1/calendar`                                        |
+| search            | `https://api.bgm.tv/v0/search/subjects?limit=&offset=` (POST, JSON body) |
+| subject           | `https://next.bgm.tv/p1/subjects/{id}`                                   |
+| trending fallback | `https://api.kazumi.fyi/kazumi/v1/popular/subjects?limit=&offset=`       |
 
 `next.bgm.tv` refuses the trending feed intermittently, so that one call falls
 back to the Kazumi mirror. The mirror is a fallback only: no setting, and no
@@ -140,7 +149,7 @@ bgm.tv answers in two shapes and the backend normalises both:
 
 - the **next** shape (`next.bgm.tv/p1/…`): `nameCN`, `metaTags`, `info` (a
   `"12话 / 2026年10月3日 / 龍輪直征 / …"` line), an `airtime` block on the
-  detail endpoint, a `platform` *object* (`{ typeCN: "TV" }`), and
+  detail endpoint, a `platform` _object_ (`{ typeCN: "TV" }`), and
   `rating.count` as a histogram array. It carries neither `date` nor `summary`
   outside the detail endpoint, so the air date and episode count are recovered
   from `info`.
@@ -228,18 +237,26 @@ request. The mod does the same, with a cheap static pass first:
    on the player container) at 2.5/6/12 s, and `NEOTV_ANIME_PROBE_VISIBLE=1`
    keeps the probe window visible for support when a site throttles hidden
    WebKitGTK views.
-3. `webview` (Android) — a phone has no second Tauri window, so `probe.rs`'s
-   mobile `webview_pass` returns `unsupported`. Instead `MainActivity.kt` runs
-   the same sniff in its own offscreen `WebView` (480×270, parked left of the
-   screen): it loads the play page with the rule's UA, watches every request
-   with `shouldInterceptRequest`, and injects a sniffer ported from `probe.rs`
-   through a `NeoTVProbe` `@JavascriptInterface`. One probe at a time, 25 s
-   budget. The answer arrives through
-   `window.__neotvProbeResult(id, url, error)`; `android-probe.ts` wraps that
-   bridge, settles the matching promise and gives the host's message priority
-   (its own deadline is 30 s). `AnimePlayer.svelte` prefers this bridge when
-   present, infers `hls`/`native` from the URL suffix, and passes the rule's
-   UA/Referer to `VideoPlayer` as `requestHeaders`.
+
+3. `webview` (Android) — a `WebView` cannot be created off the UI thread and
+   has no document-start API, so the sniff still runs in one, but the WebView is
+   only a host. `probe_mobile.rs` registers a Tauri mobile plugin
+   (`register_android_plugin("com.neotv.app", "AnimeProbePlugin")`) and calls
+   `run_mobile_plugin_async` with `start { token, url, userAgent, referer,
+scripts, timeoutMs, channel }`, later `loadFrame { token, url }` and
+   `stop { token }`. `AnimeProbePlugin.kt` forwards those to `AnimeProbeHost.kt`,
+   which owns **one** offscreen `WebView` for the app session (`about:blank`
+   between probes, destroyed with the activity): it loads the page with the
+   rule's UA, splices the scripts it is handed into every HTML document — main
+   frame _and_ iframes — in `shouldInterceptRequest`, so the hooks exist before
+   any page script, and forwards candidates back over the `tauri::ipc::Channel`
+   it was given (`{ token, event: "candidate", source, url, contentType? }`).
+   Everything decided rather than hosted lives in Rust: the URL policy
+   (`classify`, blocklist), the scripts (`android_scripts`, token-stamped), the
+   25 s budget and the frame-retry rule. Reports are correlated by token, so a
+   late event from a stopped page is dropped rather than resolving the next
+   probe; `AnimePlayer.svelte` calls `animeApi.probe` unconditionally and passes
+   the rule's UA/Referer to `VideoPlayer` as `requestHeaders`.
 
 Also in `MainActivity.kt`: `openFile`/`openFolder` hand a downloaded file or its
 folder to the system through a `FileProvider` declared in the manifest. The
@@ -253,7 +270,7 @@ Result:
 
 ```ts
 interface MediaResolution {
-	url: string;                 // absolute, playable
+	url: string; // absolute, playable
 	kind: 'hls' | 'native';
 	strategy: 'static' | 'webview';
 	headers: Record<string, string>; // user-agent + referer for segment fetches
@@ -272,23 +289,23 @@ Discovery answers (normalised once, in Rust):
 ```ts
 interface BangumiSubject {
 	id: number;
-	title: string;        // Chinese title when present, else the original
-	original: string;     // original title, for the detail view's second line
+	title: string; // Chinese title when present, else the original
+	original: string; // original title, for the detail view's second line
 	cover: string;
-	score: number;        // 0 when unrated
-	rank: number;         // 0 when unranked
+	score: number; // 0 when unrated
+	rank: number; // 0 when unranked
 	ratingTotal: number;
-	airDate: string;      // "2026-10-03" or ''
-	airWeekday: number;   // 1..7 (bgm.tv order) or 0
-	eps: number;          // 0 when unknown
-	platform: string;     // 'TV' / 'WEB' / '剧场版' / ''
-	tags: string[];       // platform tags removed, max 6
-	summary: string;      // '' for the next shape outside the detail endpoint
-	info: string;         // raw "12话 / 2026年10月3日 / …" line, or ''
+	airDate: string; // "2026-10-03" or ''
+	airWeekday: number; // 1..7 (bgm.tv order) or 0
+	eps: number; // 0 when unknown
+	platform: string; // 'TV' / 'WEB' / '剧场版' / ''
+	tags: string[]; // platform tags removed, max 6
+	summary: string; // '' for the next shape outside the detail endpoint
+	info: string; // raw "12话 / 2026年10月3日 / …" line, or ''
 }
 interface CalendarDay {
-	weekday: number;      // 1..7
-	label: string;        // 星期一 … 星期日
+	weekday: number; // 1..7
+	label: string; // 星期一 … 星期日
 	items: BangumiSubject[];
 }
 ```
@@ -297,48 +314,73 @@ Rules and playback:
 
 ```ts
 interface RuleEntry {
-	id: string;                 // lowercase name
-	rule: KazumiRule;           // full schema above
+	id: string; // lowercase name
+	rule: KazumiRule; // full schema above
 	enabled: boolean;
-	installedAt: number;        // unix seconds
+	installedAt: number; // unix seconds
 	updatedAt: number;
-	sourceRepo: string | null;  // base URL it came from
+	sourceRepo: string | null; // base URL it came from
 }
-interface RepoEntry { name: string; version: string; lastUpdate: number; antiCrawlerEnabled: boolean; useNativePlayer: boolean; installed: boolean; installedVersion: string | null; }
-interface RepoCatalog { repo: string; mirror: 'direct' | 'ghProxy' | 'ghfast'; entries: RepoEntry[]; }
-interface SearchItem { name: string; source: string; }
-interface Road { name: string; identifiers: string[]; urls: string[]; }
-interface RuleSearchOutcome { ruleId: string; ruleName: string; items: SearchItem[]; error: AnimeError | null; elapsedMs: number; }
+interface RepoEntry {
+	name: string;
+	version: string;
+	lastUpdate: number;
+	antiCrawlerEnabled: boolean;
+	useNativePlayer: boolean;
+	installed: boolean;
+	installedVersion: string | null;
+}
+interface RepoCatalog {
+	repo: string;
+	mirror: 'direct' | 'ghProxy' | 'ghfast';
+	entries: RepoEntry[];
+}
+interface SearchItem {
+	name: string;
+	source: string;
+}
+interface Road {
+	name: string;
+	identifiers: string[];
+	urls: string[];
+}
+interface RuleSearchOutcome {
+	ruleId: string;
+	ruleName: string;
+	items: SearchItem[];
+	error: AnimeError | null;
+	elapsedMs: number;
+}
 ```
 
 ## Commands (Rust)
 
 All take/return camelCase payloads (`#[serde(rename_all = "camelCase")]`).
 
-| command | payload | returns |
-| --- | --- | --- |
-| `anime_rules_list` | — | `RuleEntry[]` |
-| `anime_rule_get` | `id` | `RuleEntry` |
-| `anime_rule_save` | `rule: KazumiRule` | `RuleEntry` |
-| `anime_rule_delete` | `id` | — |
-| `anime_rule_set_enabled` | `id, enabled` | `RuleEntry` |
-| `anime_rule_import` | `json: string` | `RuleEntry[]` (accepts a rule, an array, or `{ rules: [] }`) |
-| `anime_rule_export` | `ids?: string[]` | `string` (JSON array, Kazumi shape) |
-| `anime_rule_catalog` | `repoUrl?, mirror?` | `RepoCatalog` |
-| `anime_rule_install` | `name, repoUrl?, mirror?` | `RuleEntry` |
-| `anime_rule_update_all` | `repoUrl?, mirror?` | `RuleEntry[]` |
-| `anime_settings_get` | — | `{ repoUrl, mirror }` |
-| `anime_settings_set` | `repoUrl?, mirror?` | — |
-| `anime_search` | `keyword, ruleIds?: string[]` | `RuleSearchOutcome[]` (enabled rules, concurrent, 20 s each) |
-| `anime_rule_search` | `ruleId, keyword` | `SearchItem[]` |
-| `anime_rule_chapters` | `ruleId, source` | `Road[]` |
-| `anime_rule_trace` | `ruleId, keyword` | `{ raw: string, items, diagnostics, json: boolean }` |
-| `anime_rule_media` | `ruleId, episodeUrl` | `MediaResolution` (static only) |
-| `anime_probe_media` | `ruleId, episodeUrl` | `MediaResolution` (static, then webview; the webview pass is desktop only) |
-| `bangumi_trending` | `limit?, offset?` | `BangumiSubject[]` (defaults 24/0; falls back to the Kazumi mirror) |
-| `bangumi_calendar` | — | `CalendarDay[]` (always seven rows, empty ones included) |
-| `bangumi_search` | `keyword?, sort?, tag?, scoreMin?, year?, limit?, offset?` | `BangumiSubject[]` (defaults: `""`, `heat`, `""`, `0`, `0`, 20, 0; `sort=date` is the client's job) |
-| `bangumi_subject` | `id` | `BangumiSubject` (`empty` when the id is unknown) |
+| command                  | payload                                                    | returns                                                                                             |
+| ------------------------ | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `anime_rules_list`       | —                                                          | `RuleEntry[]`                                                                                       |
+| `anime_rule_get`         | `id`                                                       | `RuleEntry`                                                                                         |
+| `anime_rule_save`        | `rule: KazumiRule`                                         | `RuleEntry`                                                                                         |
+| `anime_rule_delete`      | `id`                                                       | —                                                                                                   |
+| `anime_rule_set_enabled` | `id, enabled`                                              | `RuleEntry`                                                                                         |
+| `anime_rule_import`      | `json: string`                                             | `RuleEntry[]` (accepts a rule, an array, or `{ rules: [] }`)                                        |
+| `anime_rule_export`      | `ids?: string[]`                                           | `string` (JSON array, Kazumi shape)                                                                 |
+| `anime_rule_catalog`     | `repoUrl?, mirror?`                                        | `RepoCatalog`                                                                                       |
+| `anime_rule_install`     | `name, repoUrl?, mirror?`                                  | `RuleEntry`                                                                                         |
+| `anime_rule_update_all`  | `repoUrl?, mirror?`                                        | `RuleEntry[]`                                                                                       |
+| `anime_settings_get`     | —                                                          | `{ repoUrl, mirror }`                                                                               |
+| `anime_settings_set`     | `repoUrl?, mirror?`                                        | —                                                                                                   |
+| `anime_search`           | `keyword, ruleIds?: string[]`                              | `RuleSearchOutcome[]` (enabled rules, concurrent, 20 s each)                                        |
+| `anime_rule_search`      | `ruleId, keyword`                                          | `SearchItem[]`                                                                                      |
+| `anime_rule_chapters`    | `ruleId, source`                                           | `Road[]`                                                                                            |
+| `anime_rule_trace`       | `ruleId, keyword`                                          | `{ raw: string, items, diagnostics, json: boolean }`                                                |
+| `anime_rule_media`       | `ruleId, episodeUrl`                                       | `MediaResolution` (static only)                                                                     |
+| `anime_probe_media`      | `ruleId, episodeUrl`                                       | `MediaResolution` (static, then webview; the webview pass is desktop only)                          |
+| `bangumi_trending`       | `limit?, offset?`                                          | `BangumiSubject[]` (defaults 24/0; falls back to the Kazumi mirror)                                 |
+| `bangumi_calendar`       | —                                                          | `CalendarDay[]` (always seven rows, empty ones included)                                            |
+| `bangumi_search`         | `keyword?, sort?, tag?, scoreMin?, year?, limit?, offset?` | `BangumiSubject[]` (defaults: `""`, `heat`, `""`, `0`, `0`, 20, 0; `sort=date` is the client's job) |
+| `bangumi_subject`        | `id`                                                       | `BangumiSubject` (`empty` when the id is unknown)                                                   |
 
 State: a `OnceLock` store initialised lazily from `AppHandle`'s app data dir
 (`mods/anime/`). Commands take `AppHandle` instead of relying on extra
@@ -391,6 +433,7 @@ calendar and subject are GETs with the `no-body` digest.
 ## Tests
 
 Unit (`cargo test`, offline):
+
 - rule round-trip: parse each fixture in `src-tauri/tests/fixtures/anime/*.json`,
   assert field mapping, defaults, unknown-field preservation.
 - XPath: fixture HTML + Kazumi selectors, item-relative `//`, attribute/text,

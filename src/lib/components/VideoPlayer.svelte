@@ -1,8 +1,8 @@
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, untrack } from 'svelte';
 	import { invoke, isTauri } from '@tauri-apps/api/core';
-	import { CaretDoubleLeft, CaretDoubleRight, WarningCircle } from 'phosphor-svelte';
-	import { settingsStore } from '#lib/stores/settings.svelte';
+	import { CaretDoubleLeft, CaretDoubleRight, Check, WarningCircle } from 'phosphor-svelte';
+	import { settingsStore, type FitMode } from '#lib/stores/settings.svelte';
 	import type Hls from 'hls.js';
 	import type {
 		ErrorData,
@@ -46,6 +46,23 @@
 		downloadStarted?: boolean;
 		/** Extra request headers for HLS playlist and segment fetches (a rule's UA/Referer). */
 		requestHeaders?: Record<string, string>;
+		/** True while the caller is still resolving a playable URL: the waiting stage. */
+		resolving?: boolean;
+		/** The waiting stage's one line; defaults to `正在查找播放地址…`. */
+		resolvingHint?: string;
+		/** In-place recovery: what failed and the line/episode pickers that fix it. */
+		recovery?: {
+			title: string;
+			detail?: string;
+			lines: { id: string; label: string; meta?: string; active: boolean }[];
+			lineLabel?: string;
+			episodes?: { id: string; label: string; active: boolean }[];
+			onLine: (id: string) => void;
+			onEpisode?: (id: string) => void;
+			onRetry?: () => void;
+			onLeave?: () => void;
+			leaveLabel?: string;
+		} | null;
 	}
 
 	let {
@@ -70,7 +87,10 @@
 		onSourceChange,
 		onDownload,
 		downloadStarted = false,
-		requestHeaders = {}
+		requestHeaders = {},
+		resolving = false,
+		resolvingHint = '',
+		recovery = null
 	}: Props = $props();
 
 	let videoEl: HTMLVideoElement;
@@ -107,7 +127,31 @@
 	let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
 	let waitingTimer: ReturnType<typeof setTimeout> | null = null;
 
+	/* The waiting stage owns its clock: the caller only says "still resolving". */
+	let resolvingStartedAt = 0;
+	let resolvingWaited = $state(0);
+	let resolvingTimer: ReturnType<typeof setInterval> | null = null;
+
+	/* Which `type:src` is loaded, and the generation that owns it: the player
+	   survives a resolve, a line switch and a failure, so the address arrives as
+	   a prop change rather than at mount. The sentinel is a value no real key can
+	   equal, so the first effect run always settles the stage, even with no src. */
+	let loadedSourceKey = '\u0000';
+	let sourceGeneration = 0;
+
 	const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+
+	/*
+	 * How the picture fills the screen. The class list is written out in full
+	 * because Tailwind scans the source, and the choice is read from the store
+	 * so the film player and the episode player can never disagree.
+	 */
+	const FIT_CLASS: Record<FitMode, string> = {
+		contain: 'object-contain',
+		cover: 'object-cover',
+		fill: 'object-fill'
+	};
+	const fitClass = $derived(FIT_CLASS[settingsStore.fit] ?? FIT_CLASS.contain);
 
 	let isUnmounting = $state(false);
 	let showDebug = $state(false);
@@ -119,6 +163,54 @@
 
 	let currentInstanceId = $state(0);
 	let nextInstanceId = $state(1);
+
+	$effect(() => {
+		if (!resolving) return;
+		/* Nothing is playable while a resolve is in flight: no audio under the
+		   waiting stage. */
+		videoEl?.pause();
+		resolvingStartedAt = Date.now();
+		resolvingWaited = 0;
+		resolvingTimer = setInterval(() => {
+			resolvingWaited = Math.floor((Date.now() - resolvingStartedAt) / 1000);
+		}, 1000);
+		return () => {
+			if (resolvingTimer) clearInterval(resolvingTimer);
+			resolvingTimer = null;
+		};
+	});
+
+	/*
+	 * The caller cleared its recovery panel: that is a retry. When the address is
+	 * unchanged the source effect below has nothing to do, so the stage rebuilds
+	 * the same pipeline here; a changed address is left to that effect.
+	 */
+	let hadRecovery = false;
+	$effect(() => {
+		if (recovery) {
+			hadRecovery = true;
+			return;
+		}
+		if (!hadRecovery) return;
+		hadRecovery = false;
+		const key = src ? `${type}:${src}` : '';
+		if (key !== loadedSourceKey) return;
+		untrack(() => loadSource(src, type));
+	});
+
+	/*
+	 * One effect owns the source. Empty means "nothing resolved yet": the stage
+	 * stays black under the waiting panel rather than counting as a failure. A
+	 * new key tears down the old pipeline (hls included) and starts the next one.
+	 */
+	$effect(() => {
+		const source = src;
+		const kind = type;
+		const key = source ? `${kind}:${source}` : '';
+		if (key === loadedSourceKey) return;
+		loadedSourceKey = key;
+		untrack(() => loadSource(source, kind));
+	});
 
 	$effect(() => {
 		if (!showDebug) return;
@@ -197,7 +289,7 @@
 	}
 
 	function togglePlay() {
-		if (!videoEl) return;
+		if (!videoEl || !src) return;
 		if (videoEl.paused) {
 			void videoEl.play().catch(() => {});
 		} else {
@@ -593,22 +685,59 @@
 		};
 	}
 
-	async function initHls() {
-		console.log('[HLS] initHls called:', { type, src });
+	/** One failure path: the stage's card and the caller's recovery see the same thing. */
+	function fail(message: string) {
+		error = message;
+		onError?.(message);
+	}
+
+	/** Swap the pipeline for a source (or for none) without remounting the stage. */
+	function loadSource(source: string, kind: 'native' | 'hls') {
+		const generation = ++sourceGeneration;
+		error = null;
+		waiting = false;
+		loading = Boolean(source);
+		positionRestored = false;
+		mediaErrorRecoveryCount = 0;
+		networkErrorRetryCount = 0;
+		clearTimeout(waitingTimer ?? undefined);
+		if (hls) {
+			hls.destroy();
+			hls = null;
+		}
+		if (!source) {
+			videoEl?.pause();
+			loading = false;
+			return;
+		}
+		if (kind === 'native') {
+			loading = false;
+			/* `load()` also revives a media element that failed on this same URL. */
+			videoEl?.load();
+			if (autoplay) void videoEl?.play().catch(() => {});
+			onReady?.();
+			return;
+		}
+		void initHls(generation, source, kind);
+	}
+
+	async function initHls(generation: number, source: string, kind: 'native' | 'hls') {
+		console.log('[HLS] initHls called:', { type: kind, src: source });
 		mediaErrorRecoveryCount = 0;
 		networkErrorRetryCount = 0;
 
-		if (type !== 'hls') {
+		if (kind !== 'hls') {
 			console.log('[HLS] type is not hls, skipping');
 			return;
 		}
 
-		if (!src) {
+		if (!source) {
 			console.log('[HLS] src is empty, skipping');
 			return;
 		}
 
 		const { default: Hls, Events, ErrorTypes, ErrorDetails } = await import('hls.js');
+		if (generation !== sourceGeneration) return;
 
 		if (Hls.isSupported()) {
 			console.log('[HLS] Hls.isSupported() = true, creating custom loader');
@@ -648,7 +777,7 @@
 							}
 							hls.destroy();
 							hls = null;
-							error = '网络连接失败，请检查网络';
+							fail('网络连接失败，请检查网络');
 							return;
 						case ErrorTypes.MEDIA_ERROR:
 							if (data.details === ErrorDetails.BUFFER_ADD_CODEC_ERROR) {
@@ -662,7 +791,7 @@
 									console.error('[HLS] Codec error recovery exhausted');
 									hls.destroy();
 									hls = null;
-									error = '视频解码失败，暂不支持该格式';
+									fail('视频解码失败，暂不支持该格式');
 								}
 								return;
 							}
@@ -677,7 +806,7 @@
 									console.error('[HLS] Manifest incompatibility recovery exhausted');
 									hls.destroy();
 									hls = null;
-									error = '视频编码不兼容，请尝试其他片源';
+									fail('视频编码不兼容，请尝试其他片源');
 								}
 								return;
 							}
@@ -690,7 +819,7 @@
 									console.error('[HLS] Buffer append error recovery exhausted');
 									hls.destroy();
 									hls = null;
-									error = '视频缓冲失败，请尝试其他片源';
+									fail('视频缓冲失败，请尝试其他片源');
 								} else {
 									hls.recoverMediaError();
 								}
@@ -700,15 +829,14 @@
 							mediaErrorRecoveryCount = 0;
 							return;
 						default:
-							error = '视频播放失败';
-							break;
+							fail('视频播放失败');
+							return;
 					}
-					onError?.('HLS load error: ' + data.type);
 				}
 			});
 
-			console.log('[HLS] Loading source via Rust loader:', src);
-			hls.loadSource(src);
+			console.log('[HLS] Loading source via Rust loader:', source);
+			hls.loadSource(source);
 			hls.attachMedia(videoEl);
 			hls.on(Events.MANIFEST_PARSED, () => {
 				console.log('[HLS] MANIFEST_PARSED event fired');
@@ -720,7 +848,7 @@
 			});
 		} else {
 			console.error('[HLS] Hls.isSupported() = false, cannot play HLS');
-			error = '当前浏览器不支持 HLS 播放';
+			fail('当前浏览器不支持 HLS 播放');
 		}
 	}
 
@@ -746,20 +874,6 @@
 				bytes: settingsStore.preloaderCacheSizeMB * 1024 * 1024
 			});
 			void invoke('preloader_set_workers', { count: settingsStore.preloaderWorkerCount });
-		}
-
-		if (type === 'native' && src) {
-			console.log('[HLS] Using native player');
-			loading = false;
-			if (autoplay) {
-				videoEl.play().catch(() => {});
-			}
-			onReady?.();
-		} else if (type === 'hls') {
-			console.log('[HLS] Calling initHls...');
-			initHls();
-		} else {
-			console.log('[HLS] onMount: no conditions matched, type:', type, 'src:', src);
 		}
 	});
 
@@ -828,8 +942,7 @@
 		if (isUnmounting) return;
 		console.error('[HLS] handleError called, video error:', videoEl?.error);
 		loading = false;
-		error = '视频播放失败';
-		onError?.('Video playback error');
+		fail('视频播放失败');
 	}
 
 	function handleLoadedMetadata() {
@@ -859,7 +972,7 @@
 			hls = null;
 		}
 		if (type === 'hls') {
-			await initHls();
+			await initHls(++sourceGeneration, src, type);
 			return;
 		}
 		videoEl.load();
@@ -916,6 +1029,8 @@
 	onPlaybackRateChange={setPlaybackRate}
 	{onSourceChange}
 	onEpisodeSelect={handleEpisodeSelect}
+	{onDownload}
+	{downloadStarted}
 />
 
 <div
@@ -934,7 +1049,7 @@
 	tabindex="0"
 	aria-label={showControls ? '隐藏播放控件' : '显示播放控件'}
 >
-	{#if loading || waiting}
+	{#if (loading || waiting) && !resolving && !recovery}
 		<div class="pointer-events-none absolute inset-0 z-10 grid place-items-center">
 			<div
 				class="player-chrome grid size-11 place-items-center rounded-full bg-[var(--player-chrome)] text-white"
@@ -944,7 +1059,7 @@
 		</div>
 	{/if}
 
-	{#if error}
+	{#if error && !recovery}
 		<div
 			class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-black/75 px-6 text-center text-white"
 			role="alert"
@@ -973,6 +1088,124 @@
 		</div>
 	{/if}
 
+	{#if recovery}
+		<div
+			class="player-hud absolute inset-0 z-[80] overflow-y-auto overscroll-contain bg-black text-white"
+		>
+			<div class="flex min-h-full items-center justify-center px-6 py-8">
+				<div class="w-full max-w-[28rem] text-center">
+					<div class="mx-auto grid size-11 place-items-center rounded-full bg-white/10">
+						<WarningCircle size={20} aria-hidden="true" />
+					</div>
+					<p class="mt-3 text-[15px] font-semibold">{recovery.title}</p>
+					{#if recovery.detail}
+						<p class="mx-auto mt-1 max-w-[23rem] text-[12.5px] leading-relaxed text-white/60">
+							{recovery.detail}
+						</p>
+					{/if}
+
+					{#if recovery.lines.length > 0}
+						<section class="mt-5 text-left" aria-labelledby="player-recovery-lines">
+							<h3 id="player-recovery-lines" class="mb-1.5 text-[11px] font-semibold text-white/55">
+								{recovery.lineLabel ?? '线路'}
+							</h3>
+							<ul class="flex flex-col gap-1.5">
+								{#each recovery.lines as line (line.id)}
+									<li>
+										<button
+											type="button"
+											onclick={() => recovery?.onLine(line.id)}
+											aria-current={line.active ? 'true' : undefined}
+											class="press flex min-h-9 w-full items-center gap-2 rounded-[10px] border px-3 text-left transition-colors pointer-coarse:min-h-11 {line.active
+												? 'border-accent/40 bg-accent/15 text-white'
+												: 'border-white/10 bg-white/5 text-white/70 hover:border-white/20 hover:bg-white/10 hover:text-white'}"
+										>
+											<span class="min-w-0 flex-1 truncate text-[12.5px] font-medium">
+												{line.label}
+											</span>
+											{#if line.active}
+												<Check
+													size={12}
+													weight="bold"
+													class="shrink-0 text-accent"
+													aria-hidden="true"
+												/>
+											{:else if line.meta}
+												<span class="tnum shrink-0 text-[10.5px] text-white/45">{line.meta}</span>
+											{/if}
+										</button>
+									</li>
+								{/each}
+							</ul>
+						</section>
+					{/if}
+
+					{#if recovery.episodes && recovery.episodes.length > 0}
+						<section class="mt-4 text-left" aria-labelledby="player-recovery-episodes">
+							<h3
+								id="player-recovery-episodes"
+								class="mb-1.5 text-[11px] font-semibold text-white/55"
+							>
+								选集
+							</h3>
+							<div class="grid grid-cols-4 gap-1.5 sm:grid-cols-6">
+								{#each recovery.episodes as episode (episode.id)}
+									<button
+										type="button"
+										onclick={() => recovery?.onEpisode?.(episode.id)}
+										aria-current={episode.active ? 'true' : undefined}
+										class="press flex h-9 min-w-0 items-center justify-center rounded-[10px] border px-1.5 text-[11.5px] font-medium transition-colors pointer-coarse:h-11 {episode.active
+											? 'border-accent/40 bg-accent/15 text-accent'
+											: 'border-white/10 bg-white/5 text-white/70 hover:border-white/20 hover:bg-white/10 hover:text-white'}"
+									>
+										<span class="truncate">{episode.label}</span>
+									</button>
+								{/each}
+							</div>
+						</section>
+					{/if}
+
+					<div class="mt-5 flex flex-wrap items-center justify-center gap-2">
+						{#if recovery.onRetry}
+							<button
+								type="button"
+								onclick={() => recovery?.onRetry?.()}
+								class="press h-9 rounded-full bg-accent px-5 text-[13px] font-semibold text-accent-label shadow-float hover:brightness-105 pointer-coarse:h-11"
+							>
+								重试
+							</button>
+						{/if}
+						{#if recovery.onLeave}
+							<button
+								type="button"
+								onclick={() => recovery?.onLeave?.()}
+								class="press h-9 rounded-full border border-white/15 px-5 text-[13px] font-medium text-white/70 hover:border-white/25 hover:text-white pointer-coarse:h-11"
+							>
+								{recovery.leaveLabel ?? '返回'}
+							</button>
+						{/if}
+					</div>
+				</div>
+			</div>
+		</div>
+	{/if}
+
+	{#if resolving}
+		<div
+			class="player-hud absolute inset-0 z-[80] flex flex-col items-center justify-center gap-3 bg-black px-6 text-center text-white"
+			role="status"
+			aria-live="polite"
+		>
+			<div
+				class="player-chrome grid size-12 place-items-center rounded-full bg-[var(--player-chrome)]"
+			>
+				<Spinner class="size-5" label="正在查找播放地址" />
+			</div>
+			<p class="text-[15px] font-semibold">{resolvingHint || '正在查找播放地址…'}</p>
+			<p class="tnum text-[12px] leading-relaxed text-white/60">已等待 {resolvingWaited} 秒</p>
+		</div>
+	{/if}
+
 	{#if seekFeedback}
 		<!-- Above the chrome: a key press answers over the film, not under the HUD. -->
 		<div class="pointer-events-none absolute inset-0 z-60 grid place-items-center">
@@ -986,9 +1219,9 @@
 
 	<video
 		bind:this={videoEl}
-		src={type === 'native' ? src : undefined}
+		src={type === 'native' && src ? src : undefined}
 		{poster}
-		class="h-full w-full bg-black object-contain select-none"
+		class="h-full w-full bg-black {fitClass} select-none"
 		playsinline
 		onplay={handlePlay}
 		onpause={handlePause}

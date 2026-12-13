@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { SvelteURLSearchParams } from 'svelte/reactivity';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -13,10 +13,22 @@
 	import { searchHistoryStore } from '#lib/stores/search.svelte';
 	import { groupByNameAndTags, sortGroupsByScore, type SearchGroup } from '#lib/utils/ranking';
 	import SearchField from '#lib/ui/SearchField.svelte';
+	import SegmentedControl from '#lib/ui/SegmentedControl.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import Spinner from '#lib/ui/Spinner.svelte';
 	import CachedImage from '#lib/components/CachedImage.svelte';
 	import VideoSourceOverlay from '#lib/components/VideoSourceOverlay.svelte';
+	import AnimeSearchResults from '#lib/mods/anime/AnimeSearchResults.svelte';
+
+	type Tab = 'movie' | 'anime';
+
+	const tabOptions: { value: Tab; label: string }[] = [
+		{ value: 'movie', label: '影视' },
+		{ value: 'anime', label: '番剧' }
+	];
+
+	/* `影视` is the default, so a link without `tab` keeps working. */
+	const tab: Tab = $derived(page.url.searchParams.get('tab') === 'anime' ? 'anime' : 'movie');
 
 	let query = $state('');
 	let submitted = $state('');
@@ -63,13 +75,41 @@
 		}
 	}
 
+	/* `?q=` carries the term, `tab=anime` the mode; 影视 is the absent default. */
+	function navigate(term: string, nextTab: Tab) {
+		const params = new SvelteURLSearchParams();
+		if (term) params.set('q', term);
+		if (nextTab === 'anime') params.set('tab', 'anime');
+		const search = params.toString();
+		goto(search ? resolve(`/search?${search}`) : resolve('/search'), { replaceState: true });
+	}
+
 	function submit(term: string) {
 		const cleaned = term.trim();
 		if (!cleaned) return;
 		searchHistoryStore.add(cleaned);
 		query = cleaned;
-		goto(resolve(`/search?q=${encodeURIComponent(cleaned)}`), { replaceState: true });
-		runSearch(cleaned);
+		navigate(cleaned, tab);
+		/* 番剧 reads `?q=` itself; 影视 searches the enabled sources. */
+		if (tab === 'movie') runSearch(cleaned);
+	}
+
+	/* Switching tab keeps the term: the field holds the URL's value. */
+	function setTab(next: Tab) {
+		if (next === tab) return;
+		const term = query.trim();
+		query = term;
+		navigate(term, next);
+	}
+
+	/* Clearing the field clears the query too, so the other tab starts empty. */
+	function handleInput(term: string) {
+		query = term;
+		if (term.trim()) return;
+		submitted = '';
+		hasSearched = false;
+		groups = [];
+		navigate('', tab);
 	}
 
 	function openGroup(group: SearchGroup) {
@@ -85,41 +125,58 @@
 	}
 
 	let lastUrlQuery: string | null = null;
+	let lastTab: Tab | null = null;
 
-	onMount(() => {
-		const q = page.url.searchParams.get('q') ?? '';
-		if (q) {
-			query = q;
-			lastUrlQuery = q;
-			runSearch(q);
-		}
-	});
-
+	/* The URL is the source of truth: a shared link, back/forward or a tab switch
+	   lands here, and only a term that has not been searched yet refetches. */
 	$effect(() => {
-		const q = page.url.searchParams.get('q');
-		if (q && q !== lastUrlQuery) {
-			lastUrlQuery = q;
-			query = q;
+		const params = page.url.searchParams;
+		const q = params.get('q') ?? '';
+		const nextTab: Tab = params.get('tab') === 'anime' ? 'anime' : 'movie';
+		const qChanged = q !== lastUrlQuery;
+		const tabChanged = nextTab !== lastTab;
+		lastUrlQuery = q;
+		lastTab = nextTab;
+
+		if (qChanged) query = q;
+		if (nextTab === 'movie' && q && (qChanged || tabChanged) && q !== submitted) {
 			runSearch(q);
 		}
 	});
 </script>
 
 <div class="mx-auto w-full max-w-3xl px-5 pt-4 pb-16">
-	<header class="mb-4">
-		<h1 class="text-title-1 text-label">搜索</h1>
-		<p class="mt-0.5 text-[11px] text-label-3">一次搜索，比对所有已启用的片源</p>
+	<header class="mb-4 flex flex-wrap items-end justify-between gap-3">
+		<div>
+			<h1 class="text-title-1 text-label">搜索</h1>
+			<p class="mt-0.5 text-[11px] text-label-3">
+				{tab === 'anime'
+					? '按番剧名搜索 Bangumi，再查找可播放的片源'
+					: '一次搜索，比对所有已启用的片源'}
+			</p>
+		</div>
+		<!-- 44px tabs on touch, the same lift the search field takes. -->
+		<SegmentedControl
+			class="pointer-coarse:[&>button]:h-11"
+			options={tabOptions}
+			value={tab}
+			onchange={setTab}
+			label="搜索范围"
+		/>
 	</header>
 
 	<SearchField
 		class="mb-4 w-full max-w-lg"
 		size="md"
-		value={query}
-		placeholder="片名、剧名或关键词"
+		bind:value={query}
+		placeholder={tab === 'anime' ? '番剧名，中文或日文' : '片名、剧名或关键词'}
+		oninput={handleInput}
 		onsubmit={submit}
 	/>
 
-	{#if !hasSearched}
+	{#if tab === 'anime'}
+		<AnimeSearchResults />
+	{:else if !hasSearched}
 		<div class="mt-8">
 			{#if searchHistoryStore.items.length > 0}
 				<div class="mb-3 flex items-center justify-between">
