@@ -12,7 +12,14 @@ function isDoubanImageHost(hostname: string): boolean {
 	return DOUBAN_IMAGE_HOSTS.some((h) => hostname.includes(h));
 }
 
-export const GET: RequestHandler = async ({ url }) => {
+/**
+ * One proxy for both verbs. Images and JSON reads are `GET`; the Bangumi search
+ * endpoint is `POST`-only, so the body and content type are forwarded as-is.
+ */
+const proxy: RequestHandler = async ({ url, request }) => {
+	const method = request.method === 'POST' ? 'POST' : 'GET';
+	const requestBody = method === 'POST' ? await request.text() : undefined;
+	const requestType = request.headers.get('content-type') ?? '';
 	const targetUrl = url.searchParams.get('url');
 
 	if (!targetUrl) {
@@ -67,7 +74,12 @@ export const GET: RequestHandler = async ({ url }) => {
 			headers['Origin'] = 'https://movie.douban.com';
 		}
 
+		if (requestType.startsWith('application/json')) headers['Content-Type'] = requestType;
+		if (method === 'POST') headers['Accept'] = 'application/json';
+
 		const response = await fetch(targetUrl, {
+			method,
+			body: requestBody,
 			headers,
 			signal: AbortSignal.timeout(20000)
 		});
@@ -128,3 +140,6 @@ export const GET: RequestHandler = async ({ url }) => {
 		});
 	}
 };
+
+export const GET = proxy;
+export const POST = proxy;

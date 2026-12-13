@@ -6,8 +6,9 @@
 	import { settingsStore } from '#lib/stores/settings.svelte';
 	import { setImmersive, setOrientation } from '#lib/utils/system-insets';
 	import { animeApi, describeAnimeError, toAnimeError } from './api';
+	import { isAndroidProbeAvailable, probeMediaOnAndroid } from './android-probe';
 	import { episodeLabel } from './format';
-	import type { AnimeError, MediaResolution, Road } from './types';
+	import type { AnimeError, KazumiRule, MediaResolution, Road } from './types';
 
 	let {
 		ruleId,
@@ -44,6 +45,9 @@
 	let clock: ReturnType<typeof setInterval> | null = null;
 	let startedAt = 0;
 	let primed = false;
+	/* The rule's UA/Referer, fetched once: the probe needs them to load the page,
+	   and the player needs them on every segment afterwards. */
+	let ruleHeaders: Promise<{ userAgent: string; referer: string }> | null = null;
 
 	const road = $derived(roads[activeRoad] ?? roads[0] ?? null);
 	const episodes = $derived(
@@ -58,6 +62,44 @@
 		road ? episodeLabel(road.identifiers, activeEpisode) : `第 ${activeEpisode + 1} 集`
 	);
 	const described = $derived(describeAnimeError(error));
+
+	async function headersFor(ruleId: string): Promise<{ userAgent: string; referer: string }> {
+		ruleHeaders ??= animeApi
+			.getRule(ruleId)
+			.then(({ rule }) => ruleHeadersOf(rule))
+			.catch(() => ({ userAgent: '', referer: '' }));
+		return ruleHeaders;
+	}
+
+	/** Mirrors the backend's `media_headers`: the rule's UA, then referer or base. */
+	function ruleHeadersOf(rule: KazumiRule): { userAgent: string; referer: string } {
+		return {
+			userAgent: rule.userAgent?.trim() ?? '',
+			referer: rule.referer?.trim() || rule.baseURL?.trim() || ''
+		};
+	}
+
+	/**
+	 * The sniffing pass. Desktop gets a hidden Tauri webview; a phone cannot open
+	 * one, so the host app runs the same sniff in its own offscreen WebView and
+	 * answers through the JS bridge (`android-probe.ts`).
+	 */
+	async function probeEpisode(pageUrl: string): Promise<MediaResolution> {
+		if (!isAndroidProbeAvailable()) return animeApi.probe(ruleId, pageUrl);
+		const { userAgent, referer } = await headersFor(ruleId);
+		const url = await probeMediaOnAndroid({ url: pageUrl, userAgent, referer });
+		const headers: Record<string, string> = {};
+		if (userAgent) headers['User-Agent'] = userAgent;
+		if (referer) headers['Referer'] = referer;
+		const path = url.split(/[?#]/)[0]?.toLowerCase() ?? '';
+		return {
+			url,
+			kind: path.endsWith('.m3u8') ? 'hls' : 'native',
+			strategy: 'webview',
+			headers,
+			pageUrl
+		};
+	}
 
 	function stopClock() {
 		if (clock) clearInterval(clock);
@@ -107,7 +149,7 @@
 			} catch {
 				if (request !== token) return;
 				stage = 'probe';
-				resolution = await animeApi.probe(ruleId, url);
+				resolution = await probeEpisode(url);
 			}
 			if (request !== token) return;
 			media = resolution;

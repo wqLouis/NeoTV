@@ -24,6 +24,16 @@ function normalizeName(name: string): string {
 	return name.toLowerCase().replace(/\s+/g, '').trim();
 }
 
+/**
+ * Some APIs use "0" (or whitespace) to mean "year unknown"; a bare 0 in the
+ * source list reads as data, so an unknown year drops the field instead.
+ */
+function normalizeYear(raw: string | undefined): string | undefined {
+	const year = (raw ?? '').trim();
+	if (!year || year === '0') return undefined;
+	return year;
+}
+
 function extractTags(result: SearchResult): string[] {
 	const tags: string[] = [];
 	if (result.type_name) {
@@ -203,7 +213,7 @@ export function sortGroupsByScore(
 			id: `${firstSource.vod_id}-${firstSource.source_code}`,
 			name: firstSource.vod_name,
 			cover: firstSource.vod_pic,
-			year: firstSource.vod_year,
+			year: normalizeYear(firstSource.vod_year),
 			typeName: firstSource.type_name,
 			tags: group.tags,
 			sources: scoredSources,

@@ -21,6 +21,7 @@
 	import { X } from 'phosphor-svelte';
 	import { Heart } from 'phosphor-svelte';
 	import { FilmSlate } from 'phosphor-svelte';
+	import { CaretDown } from 'phosphor-svelte';
 	import { WarningCircle } from 'phosphor-svelte';
 	import { toast } from 'svelte-sonner';
 	import { enableLightDismissFallback, hideDialog, showDialog } from '#lib/utils/dialog';
@@ -61,14 +62,18 @@
 	/* Douban's abstract endpoint fills the metadata the list APIs omit. */
 	let abstract = $state<DoubanAbstract | null>(null);
 	let descriptionOpen = $state(false);
-	let sheetEl = $state<HTMLDivElement | null>(null);
+	/* A few of the fuzzy matches stay visible while the fold is closed: an
+	   otherwise empty list pane reads as a broken sheet, and these rows are the
+	   evidence that the search did return something. */
+	const FOLD_PREVIEW = 5;
+	/* The fuzzy tail of a title search starts folded. */
+	let foldOpen = $state(false);
 
 	/* Kept so measured speeds can re-rank the list without searching again. */
 	let rawGroups: RawGroup[] = [];
 	let lastQuery = '';
 	let lastIsMovie = false;
 	let lastTags: string[] = [];
-	let lastSheetHeight = 0;
 	let sourceFade = $state({ start: false, end: false });
 	let detailFade = $state({ start: false, end: false });
 
@@ -190,28 +195,9 @@
 				groupedResults = [];
 				abstract = null;
 				loading = false;
-				lastSheetHeight = 0;
 			}, 240);
 			return () => clearTimeout(timer);
 		}
-	});
-
-	$effect(() => {
-		const el = sheetEl;
-		if (!el) return;
-		/* Dependencies: any content change re-measures after the DOM flush. */
-		void loading;
-		void groupedResults.length;
-		void selectedDescription;
-		const next = el.offsetHeight;
-		const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-		if (lastSheetHeight > 0 && Math.abs(next - lastSheetHeight) > 1 && !reduced) {
-			el.animate([{ height: `${lastSheetHeight}px` }, { height: `${next}px` }], {
-				duration: 240,
-				easing: 'cubic-bezier(0.32, 0.72, 0, 1)'
-			});
-		}
-		lastSheetHeight = next;
 	});
 
 	// Set while an intentional navigation to the player is in progress.
@@ -227,6 +213,36 @@
 	function normalizeTitle(value: string): string {
 		return value.toLowerCase().replace(/[\s·・:：\-—_~!！?？,，.。'"“”‘’《》()（）[\]【】]/g, '');
 	}
+
+	/*
+	 * Search is fuzzy: 泥面人 also returns 蝙蝠侠无极限. Only a group whose name
+	 * contains the chosen title is this film; the rest is a foldable tail.
+	 */
+	const wantedTitle = $derived(normalizeTitle(item?.title ?? lastQuery ?? ''));
+	const primaryGroups = $derived(
+		groupedResults.filter((group) => normalizeTitle(group.name).includes(wantedTitle))
+	);
+	const otherGroups = $derived(
+		groupedResults.filter((group) => !normalizeTitle(group.name).includes(wantedTitle))
+	);
+	/* With no exact-title rows there is nothing to fold them behind. */
+	const foldExpanded = $derived(foldOpen || primaryGroups.length === 0);
+
+	/* Emphasis is earned: only a list actually ranked by measured speeds may
+	   tint its first row or call it 最快. */
+	const speedRanked = $derived(
+		groupedResults.length > 0 &&
+			groupedResults.every((group) => speedCache.has(group.sources[0].result.source_code))
+	);
+	const sourceCount = $derived(
+		new Set(groupedResults.flatMap((group) => group.sources.map((s) => s.result.source_code))).size
+	);
+	const listState = $derived.by(() => {
+		if (loading || groupedResults.length === 0) return '';
+		const count = `${groupedResults.length} 个结果`;
+		if (measuring) return `${count} · 正在测速…`;
+		return speedCache.size > 0 ? `${count} · 按速度排序` : count;
+	});
 
 	function cleanDescription(raw: string): string {
 		const text = raw
@@ -250,6 +266,7 @@
 		groupedResults = [];
 		selectedDescription = '';
 		descriptionOpen = false;
+		foldOpen = false;
 		requested = settingsStore.selectedApis.length + settingsStore.customApis.length;
 
 		const isMovieSearch =
@@ -362,7 +379,7 @@
 	}
 
 	function formatSpeed(ms: number | undefined): string {
-		if (ms === undefined) return '待测速';
+		if (ms === undefined) return '';
 		return ms < 1000 ? `${Math.round(ms)} 毫秒` : `${(ms / 1000).toFixed(1)} 秒`;
 	}
 </script>
@@ -377,17 +394,14 @@
 >
 	{#if item}
 		<div
-			bind:this={sheetEl}
-			class="flex max-h-[min(44rem,calc(var(--app-h)-3rem))] flex-col overflow-hidden rounded-[18px] border border-sep/80 bg-elev text-label shadow-float max-lg:h-full max-lg:max-h-none max-lg:rounded-none max-lg:border-0"
+			class="flex h-auto max-h-[min(44rem,calc(var(--app-h)-3rem))] min-h-[min(30rem,calc(var(--app-h)-3rem))] flex-col overflow-hidden rounded-[18px] border border-sep/80 bg-elev text-label shadow-float max-lg:h-full max-lg:max-h-none max-lg:min-h-0 max-lg:rounded-none max-lg:border-0"
 		>
 			<header
 				class="flex items-center gap-3 border-b border-sep/60 px-5 py-3 max-lg:pt-[max(0.75rem,var(--safe-top))]"
 			>
 				<div class="min-w-0 flex-1">
 					<p class="truncate text-caption text-label-2">
-						{loading
-							? '正在比对片源…'
-							: `${groupedResults.length} 条线路 · ${responded}/${requested} 个片源已响应`}
+						{loading ? '搜索中…' : `${groupedResults.length} 条结果 · ${sourceCount} 个片源`}
 					</p>
 				</div>
 				<button
@@ -519,9 +533,7 @@
 				<div class="relative flex min-h-0 min-w-0 flex-1 flex-col max-md:block max-md:flex-none">
 					<div class="flex items-center justify-between px-5 pt-4 pb-2">
 						<h3 class="text-footnote font-semibold text-label-2">线路</h3>
-						<span class="text-caption text-label-3">
-							{measuring ? '正在测速…' : speedCache.size > 0 ? '按线路速度排序' : ''}
-						</span>
+						<span class="text-caption text-label-3">{listState}</span>
 					</div>
 
 					<!-- The scroll fade belongs to this viewport, not the scrolling content,
@@ -577,116 +589,37 @@
 								</div>
 							{:else}
 								<ul class="space-y-1.5">
-									{#each groupedResults as group, index (group.id)}
-										{@const best = group.sources[0]}
-										{@const level = signalStrength(best.speedMs)}
-										<li>
-											<div
-												class="group relative rounded-tile transition-colors hover:bg-fill/60 {index ===
-												0
-													? 'bg-fill/70'
-													: ''}"
-											>
-												<button
-													type="button"
-													onclick={() => handlePlay(group)}
-													class="flex w-full items-center gap-3 p-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent"
-													aria-label={`用 ${best.result.source_name} 播放 ${group.name}`}
-												>
-													<div
-														class="aspect-2/3 w-10 shrink-0 overflow-hidden rounded-[6px] bg-fill-2"
-													>
-														<CachedImage
-															src={group.cover || best.result.vod_pic}
-															alt=""
-															class="size-full object-cover"
-															referer="https://movie.douban.com/"
-														/>
-													</div>
-
-													<div class="min-w-0 flex-1">
-														<p class="truncate text-subhead font-medium text-label">
-															{group.name}
-														</p>
-														<div
-															class="mt-0.5 flex min-w-0 items-center gap-2 text-[10px] text-label-3"
-														>
-															{#if group.year}
-																<span class="tnum shrink-0">{group.year}</span>
-															{/if}
-															{#if index === 0 && best.speedMs !== undefined}
-																<span
-																	class="shrink-0 rounded-[3px] bg-accent-soft px-1 text-[10px] font-semibold text-accent-text"
-																>
-																	最快
-																</span>
-															{/if}
-															<span class="truncate">{best.result.source_name}</span>
-															<span class="shrink-0" aria-hidden="true">·</span>
-															<span class="tnum shrink-0 whitespace-nowrap">
-																{group.sources.length} 条线路
-															</span>
-														</div>
-													</div>
-
-													<div class="flex shrink-0 items-center gap-3">
-														<div class="hidden items-end gap-[2px] sm:flex" aria-hidden="true">
-															{#each [1, 2, 3, 4] as bar (bar)}
-																<span
-																	class="w-[3px] rounded-full {bar <= level
-																		? signalTone(level, best.speedMs)
-																		: 'bg-label-4'} {bar === 1
-																		? 'h-1'
-																		: bar === 2
-																			? 'h-2'
-																			: bar === 3
-																				? 'h-3'
-																				: 'h-4'}"
-																></span>
-															{/each}
-														</div>
-														<span
-															class="tnum hidden w-14 text-right text-caption text-label-2 sm:block"
-														>
-															{formatSpeed(best.speedMs)}
-														</span>
-														<span
-															class="press grid size-8 place-items-center rounded-full bg-label text-bg transition-opacity"
-														>
-															<Play class="size-3.5 fill-current" aria-hidden="true" />
-														</span>
-													</div>
-												</button>
-
-												{#if group.sources.length > 1}
-													<div class="flex flex-wrap gap-1 px-3 pb-2.5 pl-[4.4rem]">
-														{#each group.sources.slice(1) as scored (scored.result.source_code + '-' + scored.result.vod_id)}
-															<button
-																type="button"
-																onclick={() => handlePlay(group)}
-																class="press inline-flex max-w-full items-center gap-1.5 rounded-full bg-fill px-2.5 py-1 text-caption-2 text-label-2 transition-colors hover:text-label"
-																aria-label={`备用线路 ${scored.result.source_name}`}
-															>
-																<span
-																	class="size-1.5 shrink-0 rounded-full {signalTone(
-																		signalStrength(scored.speedMs),
-																		scored.speedMs
-																	)}"
-																	aria-hidden="true"
-																></span>
-																<span class="truncate">{scored.result.source_name}</span>
-																{#if scored.speedMs !== undefined}
-																	<span class="tnum shrink-0 text-label-3">
-																		{formatSpeed(scored.speedMs)}
-																	</span>
-																{/if}
-															</button>
-														{/each}
-													</div>
-												{/if}
-											</div>
-										</li>
+									{#each primaryGroups as group, index (group.id)}
+										{@render sourceRow(group, index === 0 && speedRanked)}
 									{/each}
+
+									<!-- The fuzzy tail: real results, but never mixed into the film's own rows. -->
+									{#if otherGroups.length > 0}
+										<li class="pt-1">
+											<button
+												type="button"
+												aria-expanded={foldExpanded}
+												onclick={() => (foldOpen = !foldOpen)}
+												class="press flex w-full items-center gap-2 rounded-tile px-2.5 py-2 text-left text-footnote text-label-2 transition-colors hover:bg-fill/60 hover:text-label"
+											>
+												<span class="font-medium">其他相似结果</span>
+												<span class="tnum text-label-3">{otherGroups.length}</span>
+												<CaretDown
+													size={10}
+													weight="bold"
+													class="ml-auto shrink-0 text-label-3 transition-[rotate] duration-(--dur-2) ease-(--ease-standard) {foldExpanded
+														? 'rotate-180'
+														: ''}"
+													aria-hidden="true"
+												/>
+											</button>
+											<ul class="mt-1.5 space-y-1.5">
+												{#each foldExpanded ? otherGroups : otherGroups.slice(0, FOLD_PREVIEW) as group (group.id)}
+													{@render sourceRow(group, false)}
+												{/each}
+											</ul>
+										</li>
+									{/if}
 								</ul>
 							{/if}
 						</div>
@@ -709,3 +642,115 @@
 		</div>
 	{/if}
 </dialog>
+
+<!-- One row, shared by the film's own results and the folded tail, so they cannot drift. -->
+{#snippet sourceRow(group: SearchGroup, emphasized: boolean)}
+	{@const best = group.sources[0]}
+	{@const level = signalStrength(best.speedMs)}
+	<li>
+		<div
+			class="group relative rounded-tile transition-colors hover:bg-fill/60 {emphasized
+				? 'bg-fill/70'
+				: ''}"
+		>
+			<button
+				type="button"
+				onclick={() => handlePlay(group)}
+				class="flex w-full items-center gap-3 p-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent"
+				aria-label={`用 ${best.result.source_name} 播放 ${group.name}`}
+			>
+				<div class="aspect-2/3 w-10 shrink-0 overflow-hidden rounded-[6px] bg-fill-2">
+					{#if group.cover || best.result.vod_pic}
+						<CachedImage
+							src={group.cover || best.result.vod_pic}
+							alt=""
+							class="size-full object-cover"
+							referer="https://movie.douban.com/"
+						/>
+					{:else}
+						<div class="grid size-full place-items-center text-label-4">
+							<FilmSlate class="size-4" aria-hidden="true" />
+						</div>
+					{/if}
+				</div>
+
+				<div class="min-w-0 flex-1">
+					<p class="truncate text-subhead font-medium text-label">
+						{group.name}
+					</p>
+					<div class="mt-0.5 flex min-w-0 items-center gap-2 text-[10px] text-label-3">
+						{#if group.year}
+							<span class="tnum shrink-0">{group.year}</span>
+						{/if}
+						{#if emphasized}
+							<span
+								class="shrink-0 rounded-[3px] bg-accent-soft px-1 text-[10px] font-semibold text-accent-text"
+							>
+								最快
+							</span>
+						{/if}
+						<span class="truncate">{best.result.source_name}</span>
+						<span class="shrink-0" aria-hidden="true">·</span>
+						<span class="tnum shrink-0 whitespace-nowrap">
+							{group.sources.length} 条线路
+						</span>
+					</div>
+				</div>
+
+				<div class="flex shrink-0 items-center gap-3">
+					<div class="hidden items-end gap-[2px] sm:flex" aria-hidden="true">
+						{#each [1, 2, 3, 4] as bar (bar)}
+							<span
+								class="w-[3px] rounded-full {bar <= level
+									? signalTone(level, best.speedMs)
+									: 'bg-label-4'} {bar === 1
+									? 'h-1'
+									: bar === 2
+										? 'h-2'
+										: bar === 3
+											? 'h-3'
+											: 'h-4'}"
+							></span>
+						{/each}
+					</div>
+					<!-- Width stays reserved so unmeasured rows do not jitter the column. -->
+					<span class="tnum hidden w-14 text-right text-caption text-label-2 sm:block">
+						{formatSpeed(best.speedMs)}
+					</span>
+					<span
+						class="press grid size-8 place-items-center rounded-full bg-label text-bg transition-opacity"
+					>
+						<Play class="size-3.5 fill-current" aria-hidden="true" />
+					</span>
+				</div>
+			</button>
+
+			{#if group.sources.length > 1}
+				<div class="flex flex-wrap gap-1 px-3 pb-2.5 pl-[4.4rem]">
+					{#each group.sources.slice(1) as scored (scored.result.source_code + '-' + scored.result.vod_id)}
+						<button
+							type="button"
+							onclick={() => handlePlay(group)}
+							class="press inline-flex max-w-full items-center gap-1.5 rounded-full bg-fill px-2.5 py-1 text-caption-2 text-label-2 transition-colors hover:text-label"
+							aria-label={`备用线路 ${scored.result.source_name}`}
+						>
+							<span
+								class="size-1.5 shrink-0 rounded-full {signalTone(
+									signalStrength(scored.speedMs),
+									scored.speedMs
+								)}"
+								aria-hidden="true"
+							></span>
+							<span class="truncate">{scored.result.source_name}</span>
+							{#if scored.speedMs !== undefined}
+								<span class="tnum shrink-0 text-label-3">
+									{formatSpeed(scored.speedMs)}
+								</span>
+							{/if}
+						</button>
+					{/each}
+				</div>
+			{/if}
+		</div>
+	</li>
+{/snippet}

@@ -117,9 +117,13 @@
 	});
 </script>
 
+<!-- No `flex` here: a `display` utility on the <dialog> itself outranks the UA
+     `dialog:not([open]) { display: none }` rule, so the sheet stayed painted —
+     its header and speed chips sat on top of the video while closed. The panel
+     inside owns the layout. -->
 <dialog
 	bind:this={dialogEl}
-	class="sheet flex flex-col overflow-hidden rounded-[18px] p-0"
+	class="sheet overflow-hidden rounded-[18px] p-0"
 	data-sheet="trailing"
 	closedby="any"
 	aria-labelledby="player-settings-title"

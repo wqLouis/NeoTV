@@ -12,9 +12,10 @@
 	import PosterCard from '#lib/ui/PosterCard.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import VideoSourceOverlay from '#lib/components/VideoSourceOverlay.svelte';
-	import AnimeBrowse from '#lib/mods/anime/AnimeBrowse.svelte';
+	import AnimeDiscover from '#lib/mods/anime/AnimeDiscover.svelte';
 	import { favouritesStore } from '#lib/stores/favourites.svelte';
 	import { pinsStore } from '#lib/stores/pins.svelte';
+	import { shellStore } from '#lib/stores/shell.svelte';
 	import { toast } from 'svelte-sonner';
 	import { enableLightDismissFallback, hideDialog, showDialog } from '#lib/utils/dialog';
 	import type { MenuItem } from '#lib/ui/menu-types';
@@ -104,6 +105,9 @@
 	let filtersOpen = $state(false);
 	let filterDialog = $state<HTMLDialogElement | null>(null);
 
+	/* Pinning saves a query into the sidebar. A tablet's icon rail has no sidebar,
+	   so the control would promise a place the viewer can never open. */
+	const hasSidebar = $derived(shellStore.mode === 'sidebar');
 	const activeFilters = $derived(
 		[
 			genre ? { key: 'genre', label: genre } : null,
@@ -450,7 +454,7 @@
 					? '按类型、地区与评分翻阅豆瓣目录'
 					: kind === 'tv'
 						? '按剧集分类翻阅豆瓣剧集'
-						: '用番剧规则抓取站点，选集后直接播放'}
+						: '按标签、评分与年份翻阅 Bangumi 番剧'}
 			</p>
 		</div>
 		<SegmentedControl
@@ -500,18 +504,20 @@
 				{/if}
 			</div>
 
-			<button
-				type="button"
-				onclick={togglePin}
-				aria-pressed={pinned}
-				title={pinned ? '从边栏移除这组筛选' : '把这组筛选固定到边栏'}
-				class="press hidden h-8 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors lg:inline-flex {pinned
-					? 'border-transparent bg-accent-soft text-accent-text'
-					: 'border-sep bg-fill/60 text-label-2 hover:text-label'}"
-			>
-				<PushPin size={14} weight={pinned ? 'fill' : 'regular'} aria-hidden="true" />
-				{pinned ? '已固定' : '固定到边栏'}
-			</button>
+			{#if hasSidebar}
+				<button
+					type="button"
+					onclick={togglePin}
+					aria-pressed={pinned}
+					title={pinned ? '从边栏移除这组筛选' : '把这组筛选固定到边栏'}
+					class="press hidden h-8 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors lg:inline-flex {pinned
+						? 'border-transparent bg-accent-soft text-accent-text'
+						: 'border-sep bg-fill/60 text-label-2 hover:text-label'}"
+				>
+					<PushPin size={14} weight={pinned ? 'fill' : 'regular'} aria-hidden="true" />
+					{pinned ? '已固定' : '固定到边栏'}
+				</button>
+			{/if}
 
 			<button
 				type="button"
@@ -559,7 +565,7 @@
 	{/if}
 
 	{#if kind === 'anime'}
-		<AnimeBrowse />
+		<AnimeDiscover />
 	{:else if failed}
 		<EmptyState
 			icon={Compass}
@@ -674,7 +680,7 @@
 			<div
 				class="custom-scroll min-h-0 flex-1 overflow-y-auto px-5 pt-1 pb-[max(1.25rem,var(--safe-bottom))]"
 			>
-				{#if pinsStore.items.length > 0}
+				{#if hasSidebar && pinsStore.items.length > 0}
 					<fieldset class="mb-5">
 						<legend class="mb-2 text-caption font-medium text-label-2">已固定</legend>
 						<ul class="space-y-1.5">

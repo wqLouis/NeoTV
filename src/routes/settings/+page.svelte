@@ -6,6 +6,7 @@
 	import { modalStore } from '#lib/stores/modal.svelte';
 	import SettingsGroup from '#lib/ui/SettingsGroup.svelte';
 	import SettingsRow from '#lib/ui/SettingsRow.svelte';
+	import AnimeRulesSettings from '#lib/mods/anime/AnimeRulesSettings.svelte';
 	import SegmentedControl from '#lib/ui/SegmentedControl.svelte';
 	import Select from '#lib/ui/Select.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
@@ -23,7 +24,13 @@
 	let canUseSystemDecorations = $state(false);
 	/* Only the Android host can turn the screen; elsewhere the row is hidden. */
 	let canRotate = $state(false);
+	/* The desktop shell is an escape hatch for a touch device; on a fine pointer
+	   it is already what you get, so the row would be a switch with no effect. */
+	let canUseDesktopLayout = $state(false);
 	onMount(() => {
+		if (typeof window !== 'undefined') {
+			canUseDesktopLayout = !isTauri() || window.matchMedia('(pointer: coarse)').matches;
+		}
 		if (!isTauri()) return;
 		try {
 			const current = platform();
@@ -155,6 +162,20 @@
 				/>
 			{/snippet}
 		</SettingsRow>
+		{#if canUseDesktopLayout}
+			<SettingsRow
+				label="桌面布局"
+				description="平板上改用侧边栏与工具条，固定筛选等桌面操作才有位置"
+			>
+				{#snippet trailing()}
+					<Switch
+						label="桌面布局"
+						checked={settingsStore.desktopLayout}
+						onchange={(value) => settingsStore.setDesktopLayout(value)}
+					/>
+				{/snippet}
+			</SettingsRow>
+		{/if}
 		{#if systemPaletteStore.available}
 			<SettingsRow
 				label={systemPaletteStore.full ? '系统配色' : '强调色'}
@@ -375,6 +396,8 @@
 			</button>
 		</form>
 	</SettingsGroup>
+
+	<AnimeRulesSettings />
 
 	<SettingsGroup title="关于">
 		<SettingsRow label="NeoTV" description="免费、无账号的在线视频搜索与播放客户端">

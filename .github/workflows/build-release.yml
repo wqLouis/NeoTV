@@ -324,6 +324,10 @@ jobs:
                 "$APP/src/main/java/com/neotv/app/"
           # Manifest (leanback + wifi permissions) and themes.
           cp -f src-tauri/mobile/android/app/src/main/AndroidManifest.xml "$APP/src/main/"
+          # FileProvider roots: the manifest points at @xml/file_paths, which the
+          # generated project does not have, so the resource build fails without it.
+          mkdir -p "$APP/src/main/res/xml"
+          cp -f src-tauri/mobile/android/app/src/main/res/xml/file_paths.xml "$APP/src/main/res/xml/"
           cp -f src-tauri/mobile/android/app/src/main/res/values/themes.xml "$APP/src/main/res/values/"
           cp -f src-tauri/mobile/android/app/src/main/res/values-night/themes.xml "$APP/src/main/res/values-night/" 2>/dev/null || true
           # Launcher icons from the shared icon set.

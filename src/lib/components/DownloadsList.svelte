@@ -26,7 +26,7 @@
 	import { downloadsStore } from '#lib/stores/downloads.svelte';
 	import { modalStore } from '#lib/stores/modal.svelte';
 	import { formatBytes, formatDuration, formatRelativeTime } from '#lib/utils/format';
-	import { openPath } from '#lib/utils/reveal';
+	import { isAndroidHost, openFile, openFolder } from '#lib/utils/reveal';
 	import CachedImage from '#lib/components/CachedImage.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import Button from '#lib/ui/Button.svelte';
@@ -44,6 +44,12 @@
 	/* `isTauri` is constant for the life of the app: the browser preview has no
 	   filesystem to talk to, and says so instead of drawing dead controls. */
 	const native = isTauri();
+	/*
+	 * Android keeps downloads inside the app's own storage. The host can hand a
+	 * file to the system player, but there is no folder a file manager can show,
+	 * so the screen explains that instead of drawing a dead button.
+	 */
+	const android = isAndroidHost();
 
 	/** No push events exist on the Rust side, so the list is polled. */
 	const POLL_INTERVAL = 1000;
@@ -69,8 +75,12 @@
 		if (downloadsStore.loading) return '正在读取下载列表…';
 		if (downloadsStore.error && items.length === 0) return '无法读取下载列表';
 		if (running > 0) return `${running} 个进行中 · 共 ${items.length} 个`;
-		if (items.length > 0) return `${items.length} 个 · ${formatBytes(totalSize)}`;
-		return '下载的影片保存在本机视频文件夹';
+		if (items.length > 0) {
+			return android
+				? `${items.length} 个 · ${formatBytes(totalSize)} · 保存在应用内`
+				: `${items.length} 个 · ${formatBytes(totalSize)}`;
+		}
+		return android ? '下载的影片保存在应用内的存储中' : '下载的影片保存在本机视频文件夹';
 	});
 
 	const stateTone: Record<DownloadState, string> = {
@@ -231,12 +241,20 @@
 			toast.error('下载文件夹还没有准备好');
 			return;
 		}
-		if (!(await openPath(path))) toast.error('无法打开文件夹', { description: path });
+		if (await openFolder(path)) return;
+		/* The folder is app-private on Android and most phones have nothing that
+		   opens one, so the message points at the list instead of at a path. */
+		toast.error('无法打开文件夹', {
+			description: android ? '下载保存在应用内部，点列表里的播放即可打开影片。' : path
+		});
 	}
 
-	async function openFile(item: DownloadItem) {
+	async function playDownload(item: DownloadItem) {
 		if (!item.path) return;
-		if (!(await openPath(item.path))) toast.error('无法打开文件', { description: item.path });
+		if (await openFile(item.path)) return;
+		toast.error('无法打开文件', {
+			description: android ? '这台设备上没有能播放这个文件的播放器。' : item.path
+		});
 	}
 </script>
 
@@ -252,7 +270,9 @@
 	<div class="mb-3 flex items-center gap-2">
 		<div class="min-w-0 flex-1">
 			<p class="text-[11px] text-label-3">{summary}</p>
-			{#if downloadsStore.directory}
+			<!-- An app-private path is noise on a phone; the badge above says where
+			     the files are. -->
+			{#if downloadsStore.directory && !android}
 				<p
 					class="mt-0.5 truncate font-mono text-[10px] text-label-3"
 					title={downloadsStore.directory}
@@ -261,14 +281,23 @@
 				</p>
 			{/if}
 		</div>
-		<button
-			type="button"
-			onclick={revealDirectory}
-			class="press control tap inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[5px] px-2 text-[11px] text-label-2 transition-colors hover:text-label pointer-coarse:h-8 pointer-coarse:px-3"
-		>
-			<FolderOpen size={11} aria-hidden="true" />
-			打开文件夹
-		</button>
+		{#if android}
+			<span
+				class="shrink-0 text-[11px] text-label-3"
+				title="下载保存在应用的内部存储中，点列表里的播放即可打开"
+			>
+				应用内存储
+			</span>
+		{:else}
+			<button
+				type="button"
+				onclick={revealDirectory}
+				class="press control tap inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[5px] px-2 text-[11px] text-label-2 transition-colors hover:text-label pointer-coarse:h-8 pointer-coarse:px-3"
+			>
+				<FolderOpen size={11} aria-hidden="true" />
+				打开文件夹
+			</button>
+		{/if}
 	</div>
 
 	{#if !booted && items.length === 0}
@@ -308,7 +337,9 @@
 		<EmptyState
 			icon={DownloadSimple}
 			title="还没有下载"
-			description="播放时点下载本集，影片会保存到本机的视频文件夹，断网也能看。"
+			description={android
+				? '播放时点下载本集，影片会保存在应用内部，断网也能看；点列表里的播放即可打开。'
+				: '播放时点下载本集，影片会保存到本机的视频文件夹，断网也能看。'}
 		>
 			{#snippet action()}
 				<Button variant="primary" size="md" onclick={() => goto(resolve('/browse'))}>去浏览</Button>
@@ -423,20 +454,27 @@
 							</button>
 						{:else}
 							{#if item.state === 'completed'}
+								<!-- On a phone this is the row's primary action, so it carries its
+								     name instead of a bare glyph. -->
 								<button
 									type="button"
 									disabled={busy}
-									onclick={() => openFile(item)}
+									onclick={() => playDownload(item)}
 									aria-label="用系统播放器打开 {item.title}"
-									title="打开"
-									class="press grid size-8 place-items-center rounded-[7px] text-label-3 transition-colors hover:bg-fill hover:text-label disabled:opacity-35 pointer-coarse:size-11 pointer-coarse:rounded-[9px]"
+									title={android ? '用系统播放器打开' : '打开'}
+									class={android
+										? 'press tap inline-flex h-8 shrink-0 items-center gap-1 rounded-[7px] bg-fill/60 px-2.5 text-[11px] font-medium text-accent-text transition-colors hover:bg-fill-2 disabled:opacity-35 pointer-coarse:h-11 pointer-coarse:px-3'
+										: 'press grid size-8 place-items-center rounded-[7px] text-label-3 transition-colors hover:bg-fill hover:text-label disabled:opacity-35 pointer-coarse:size-11 pointer-coarse:rounded-[9px]'}
 								>
 									<Play
 										size={12}
 										weight="fill"
-										class="pointer-coarse:size-[15px]"
+										class={android ? 'size-[13px]' : 'pointer-coarse:size-[15px]'}
 										aria-hidden="true"
 									/>
+									{#if android}
+										<span>播放</span>
+									{/if}
 								</button>
 							{/if}
 							<button

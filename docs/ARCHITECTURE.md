@@ -26,6 +26,7 @@ NeoTV/
 ├── src/                              # Frontend (SvelteKit)
 │   ├── lib/                          # imported as `#lib/*` (package.json subpath imports)
 │   │   ├── api/                     # API clients
+│   │   │   ├── bangumi.ts           # Bangumi discovery (thin client over the anime mod)
 │   │   │   ├── constants.ts         # API endpoints & filter config
 │   │   │   ├── douban.ts            # Douban API integration
 │   │   │   └── search.ts            # Aggregated video search
@@ -38,6 +39,7 @@ NeoTV/
 │   │   │   ├── VideoPlayer.svelte
 │   │   │   ├── VideoSourceOverlay.svelte
 │   │   │   └── ui/sonner/sonner.svelte
+│   │   ├── mods/anime/              # 番剧 mod (grid, source panel, player, rules UI)
 │   │   ├── ui/                       # Owned design-system primitives
 │   │   │   ├── Button.svelte
 │   │   │   ├── Chip.svelte
@@ -67,8 +69,8 @@ NeoTV/
 │   │   └── utils.ts                     # cn() + type helpers
 │   ├── routes/
 │   │   ├── +layout.svelte               # App shell with sidebar nav
-│   │   ├── +page.svelte                 # Home (Douban recommendations)
-│   │   ├── browse/+page.svelte          # Browse (Douban genres)
+│   │   ├── +page.svelte                 # Home (Douban recommendations + 番剧 on Bangumi)
+│   │   ├── browse/+page.svelte          # Browse (Douban genres, or 番剧 when ?type=anime)
 │   │   ├── search/+page.svelte          # Search across sources
 │   │   ├── player/+page.svelte          # Video player
 │   │   ├── library/+page.svelte         # Favourites + watch history
@@ -94,9 +96,13 @@ NeoTV/
 │   │   │   ├── preloader.rs             # HLS segment prefetcher (proactive cache)
 │   │   │   ├── downloader.rs            # Offline downloads (playlist → MP4 on disk)
 │   │   │   └── remux/                   # MPEG-TS → MP4 (mod.rs + mp4.rs writer)
+│   │   ├── mods/                       # Self-contained feature mods
+│   │   │   └── anime/                  # Kazumi rule engine + Bangumi discovery
 │   │   ├── network.rs                   # Active network identification
 │   │   ├── speedtest.rs                 # API source latency/throughput probes
 │   │   └── storage.rs                   # History & favourites persistence
+│   ├── mobile/android/                  # Android host sources copied into gen/ by CI
+│   │   └── app/src/main/               # MainActivity.kt (probe, FileProvider), manifest, resources
 │   └── tauri.conf.json                  # Tauri configuration
 ├── scripts/                             # Build scripts
 ├── static/                              # Static assets (favicon, robots.txt)
@@ -134,6 +140,7 @@ The frontend is a SvelteKit static app. It handles:
 | --------------------------- | ------------------------------------------------------------------ |
 | `VideoPlayer.svelte`        | Main player: HLS.js, RustLoader, keyboard controls, error recovery |
 | `VideoSourceOverlay.svelte` | Source selection panel — searches all APIs, ranks by relevance     |
+| `src/lib/mods/anime/AnimeSourcesOverlay.svelte` | 番剧 source panel — Bangumi subject plus hits from every enabled rule |
 | `ui/PosterCard.svelte`      | Poster tile with rating, meta and a right-click menu               |
 | `ui/Shelf.svelte`           | Snap-scrolling poster rail with hover chevrons                     |
 | `CachedImage.svelte`        | Lazy-loaded image with Rust disk caching                           |
@@ -151,13 +158,13 @@ use `<dialog>` so Esc and the platform back gesture dismiss them.
 
 | Route            | Purpose                                           |
 | ---------------- | ------------------------------------------------- |
-| `/`              | Home — Douban recommendations (hot/new movies/TV) |
-| `/browse`        | Browse by genre (Douban categories)               |
+| `/`              | Home — Douban recommendations (hot/new movies/TV) plus 番剧 on Bangumi |
+| `/browse`        | Browse Douban genres, or 番剧 discovery with `?type=anime` |
 | `/search`        | Search across all API sources or filter Douban    |
 | `/player?id=...` | Full-screen video player                          |
 | `/history`       | Watch history (persisted via Rust)                |
 | `/favourites`    | Saved favorites (persisted via Rust)              |
-| `/settings`      | App settings, API selection, speed test           |
+| `/settings`      | App settings, API selection, speed test, 番剧 sources |
 
 ### 2. Rust Backend (Tauri)
 
@@ -177,6 +184,7 @@ The Rust backend provides everything the frontend can't do from the browser:
 | Module                | Responsibility                                                                                             |
 | --------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `commands.rs`         | Tauri commands exposed via `invoke()`; each one delegates to a module below                                |
+| `mods/anime/`         | Kazumi-compatible rule engine and Bangumi discovery; own state under `app_data/mods/anime/`                |
 | `api.rs`              | Generic HTTP proxy: method/header validation, per-call timeout on the shared client                        |
 | `media/m3u8.rs`       | Playlist detection, variant selection via `m3u8-rs`, ad filtering, URI absolutisation                      |
 | `media/preloader.rs`  | Byte-bounded moka cache filled by a bounded pool of segment workers                                        |
@@ -417,7 +425,9 @@ See [SIGNING.md](SIGNING.md) for Windows code signing setup.
 | `src/lib/components/TrafficLights.svelte` | Window controls for Windows/Linux          |
 | `src/routes/+layout.svelte`               | App shell with navigation handling         |
 | `src/routes/player/+page.svelte`          | Player page, URL processing                |
-| `src-tauri/src/commands.rs`               | All Tauri commands                         |
+| `src-tauri/src/commands.rs`               | Core Tauri commands                        |
+| `src-tauri/src/mods/anime/`               | 番剧 rule engine and Bangumi discovery     |
+| `src/lib/mods/anime/AnimeDiscover.svelte` | 番剧 browse grid; source panel on open     |
 | `src-tauri/src/media/m3u8.rs`             | M3U8 parsing and ad filtering              |
 | `src-tauri/src/media/preloader.rs`        | HLS segment prefetcher                     |
 | `src-tauri/src/cache.rs`                  | Memory (moka) and disk (MessagePack) cache |
@@ -441,6 +451,13 @@ bridge (`NeoTVAndroid.palette()` in `MainActivity.kt`), which the frontend maps
 onto its own tokens in `src/lib/utils/material-you.ts`; `system_accent_color` is
 the accent-only fallback for the other platforms and for a phone without a
 dynamic palette.
+
+The 番剧 mod registers its own commands through
+`mods::anime::handler_commands!` (spliced into the app's `generate_handler!`):
+rule management (`anime_rule_*`, `anime_settings_*`), search/chapters/media
+(`anime_search`, `anime_rule_search`, `anime_rule_chapters`, `anime_rule_trace`,
+`anime_rule_media`, `anime_probe_media`) and Bangumi discovery
+(`bangumi_trending`, `bangumi_calendar`, `bangumi_search`, `bangumi_subject`).
 
 Linux GPU: `src-tauri/src/linux_gpu.rs` picks WebKitGTK's render path before the
 webview starts, using `webkit2gtk-nvidia-quirk` for the detection.

@@ -115,29 +115,23 @@
 </script>
 
 <div class="mx-auto w-full max-w-3xl px-5 pt-4 pb-16">
-	<header class="mb-4 flex flex-wrap items-end justify-between gap-3">
-		<div>
+	<!--
+		Title block and tabs are the only two things in the header: the control
+		either shares the title's line or takes the next one, left-aligned with
+		it. Anything else (清空) lives on the list it acts on.
+	-->
+	<header class="mb-4 flex flex-wrap items-end justify-between gap-x-3 gap-y-2">
+		<div class="min-w-0">
 			<h1 class="text-title-1 text-label">片库</h1>
 			<p class="mt-0.5 text-[11px] text-label-3">{subtitle}</p>
 		</div>
-		<div class="flex items-center gap-2">
-			{#if tab === 'history' && historyStore.items.length > 0}
-				<button
-					type="button"
-					onclick={clearHistory}
-					class="press control inline-flex h-[22px] items-center gap-1 rounded-[5px] px-2 text-[11px] text-label-2 transition-colors hover:text-label"
-				>
-					<TrashSimple size={11} aria-hidden="true" />
-					清空
-				</button>
-			{/if}
-			<SegmentedControl
-				options={tabs}
-				value={tab}
-				onchange={(value) => changeTab(value)}
-				label="片库分类"
-			/>
-		</div>
+		<SegmentedControl
+			class="shrink-0"
+			options={tabs}
+			value={tab}
+			onchange={(value) => changeTab(value)}
+			label="片库分类"
+		/>
 	</header>
 
 	{#if tab === 'downloads'}
@@ -167,6 +161,20 @@
 			</EmptyState>
 		{/if}
 	{:else}
+		<!-- 清空 belongs to the list, not the header: it clears what it sits on. -->
+		{#if tab === 'history'}
+			<div class="flex items-center justify-between gap-3 px-2 pb-1">
+				<span class="tnum text-caption text-label-3">{items.length} 条记录</span>
+				<button
+					type="button"
+					onclick={clearHistory}
+					class="press control inline-flex h-[22px] items-center gap-1 rounded-[5px] px-2 text-[11px] text-label-2 transition-colors hover:text-label"
+				>
+					<TrashSimple size={11} aria-hidden="true" />
+					清空
+				</button>
+			</div>
+		{/if}
 		<ul class="divide-y divide-sep/60">
 			{#each items as item (item.id + item.source + (item.episode ?? ''))}
 				<li class="group flex items-center gap-2 py-1.5">

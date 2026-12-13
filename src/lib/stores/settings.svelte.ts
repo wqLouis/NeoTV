@@ -19,6 +19,8 @@ export interface Settings {
 	reduceEffects: EffectsProfile;
 	useSystemDecorations: boolean;
 	uiScale: number;
+	/** Force the desktop sidebar on a touch device; off keeps the tablet rails. */
+	desktopLayout: boolean;
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -35,7 +37,8 @@ const DEFAULT_SETTINGS: Settings = {
 	followSystemAccent: false,
 	reduceEffects: 'auto',
 	useSystemDecorations: false,
-	uiScale: UI_SCALE_DEFAULT
+	uiScale: UI_SCALE_DEFAULT,
+	desktopLayout: false
 };
 
 export const WEBKITGTK_LINUX =
@@ -104,6 +107,13 @@ function createSettingsStore() {
 		},
 		get uiScale() {
 			return settings.uiScale;
+		},
+		get desktopLayout() {
+			return settings.desktopLayout;
+		},
+		setDesktopLayout(enabled: boolean) {
+			settings.desktopLayout = enabled;
+			save();
 		},
 		setUiScale(value: number) {
 			const next = clampUiScale(value);

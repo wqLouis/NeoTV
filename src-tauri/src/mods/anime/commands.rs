@@ -57,7 +57,11 @@ macro_rules! handler_commands {
             $crate::mods::anime::commands::anime_rule_chapters,
             $crate::mods::anime::commands::anime_rule_trace,
             $crate::mods::anime::commands::anime_rule_media,
-            $crate::mods::anime::commands::anime_probe_media
+            $crate::mods::anime::commands::anime_probe_media,
+            $crate::mods::anime::bangumi::bangumi_trending,
+            $crate::mods::anime::bangumi::bangumi_calendar,
+            $crate::mods::anime::bangumi::bangumi_search,
+            $crate::mods::anime::bangumi::bangumi_subject
         ]
     };
 }

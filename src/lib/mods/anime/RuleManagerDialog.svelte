@@ -23,10 +23,13 @@
 	let {
 		open = $bindable(false),
 		keyword = '',
+		/** Opened straight on the import pane, from 设置 → 番剧. */
+		importRequest = $bindable(false),
 		onshop
 	}: {
 		open?: boolean;
 		keyword?: string;
+		importRequest?: boolean;
 		/** The manager is out of room when no rule is installed; hand over to the shop. */
 		onshop?: () => void;
 	} = $props();
@@ -161,6 +164,10 @@
 				busyId = null;
 			});
 			return;
+		}
+		if (importRequest) {
+			importRequest = false;
+			untrack(() => openImport());
 		}
 		if (!isDesktop()) return;
 		if (animeRulesStore.loading || animeRulesStore.loaded) return;

@@ -84,11 +84,17 @@ Two layers, per Apple's guidance:
 One rule per form factor, resolved in JS (`matchMedia`) so the chrome can
 cross-fade instead of snapping at a CSS breakpoint:
 
-| Viewport  | Pointer | Chrome                                              |
-| --------- | ------- | --------------------------------------------------- |
-| `< 48rem` | any     | capsule tab bar at the bottom, pill drags to select |
-| `≥ 48rem` | coarse  | side rails: actions top-left, nav rail bottom-left  |
-| `≥ 48rem` | fine    | desktop sidebar + toolbar                           |
+| Viewport  | Pointer                  | Chrome                                              |
+| --------- | ------------------------ | --------------------------------------------------- |
+| `< 48rem` | any                      | capsule tab bar at the bottom, pill drags to select |
+| `≥ 48rem` | coarse                   | side rails: actions top-left, nav rail bottom-left  |
+| `≥ 48rem` | fine                     | desktop sidebar + toolbar                           |
+| `≥ 48rem` | coarse + 设置 → 桌面布局 | desktop sidebar + toolbar, same as a fine pointer   |
+
+Anything that only exists in one of these forms has to disappear with it: the
+browse pin writes a saved query into the sidebar, so it is not rendered on
+touch or in the tab-bar shell (a control that promises a place the viewer can
+never open is a bug, not a shortcut).
 
 The rail is the foldable grammar from the iPhone Duo reference: a glass capsule
 of 44px action circles pinned top-left, and the destination capsule pinned
@@ -302,6 +308,21 @@ the search capsule and the circular buttons share one baseline.
   measured latency, accent reserved for the "最快" marker. Metadata comes from
   `subject_abstract`; a synopsis is only reused when a source's title matches
   exactly, because the search is fuzzy and happily returns 我不是食神.
+  The list is **relevance first**: only groups whose title contains the film's
+  own name are unlabelled rows; everything else waits behind one `其他相似结果`
+  disclosure, which previews five of them while closed (a single row in an
+  704px pane reads as a broken sheet) and reveals the rest on demand. The
+  disclosure is one row of 13px text, never a second card. Rows carry no
+  "待测速" placeholder — the column keeps its width, and the pane header says
+  `正在测速…` once, or `按速度排序` when the ranking is real; the first-row tint
+  and the 最快 badge only appear once a measured order exists. A group without
+  artwork gets a `bg-fill-2` tile with a 4px `FilmSlate` at label-4, never a
+  blank 40×60 box.
+- `mods/anime/AnimeSourcesOverlay` — the same shell and the same two-pane
+  grammar for 番剧: poster pane with Bangumi score/tags/首播/简介, list pane where
+  each **rule** is one section (name, hit count, elapsed, per-rule inline error)
+  and a hit expands to that rule's roads and episodes. One visual language, two
+  providers: lines from AppleCMS sources here, roads from Kazumi rules there.
 - Filter sheet — compact widths fold 类型/地区/评分 into one 筛选 button that
   opens a bottom sheet of 36px chips; the selected filters come back as
   removable chips above the grid. Desktop keeps the three selects.

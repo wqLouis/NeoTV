@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  What the app may hand to another app through its FileProvider.
+
+  Downloads live under the app's own data directory on Android — the platform
+  has no video folder for `downloads::directory` to fall back to — so the
+  provider has to serve app-private files. Android 7+ refuses a `file://` uri in
+  an outgoing intent, and a `content://` uri from this provider is the only way
+  the system player can read them.
+
+  Every root is narrow on purpose: a provider entry is a standing grant, and the
+  shared-storage root (".") would let a future bug expose the whole of the
+  user's storage. The video root stops at NeoTV's own folder for the same
+  reason.
+-->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Downloads: app_data_dir/downloads on Android (files-path), plus anything
+         else the app wrote to its private storage. -->
+    <files-path name="app_data" path="." />
+    <cache-path name="cache" path="." />
+    <external-files-path name="external_files" path="." />
+    <!-- Only for a build whose video directory resolves to shared storage; kept
+         to NeoTV's own subfolder rather than the root of the phone. -->
+    <external-path name="videos" path="Movies/NeoTV" />
+</paths>

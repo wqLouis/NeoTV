@@ -26,6 +26,7 @@
 	import { themeStore } from '#lib/stores/theme.svelte';
 	import { settingsStore } from '#lib/stores/settings.svelte';
 	import { pinsStore } from '#lib/stores/pins.svelte';
+	import { shellStore } from '#lib/stores/shell.svelte';
 	import { systemPaletteStore } from '#lib/stores/palette.svelte';
 	import { applyWindowDecorations } from '#lib/utils/window-chrome';
 	import { initSystemInsets, setSystemBarAppearance } from '#lib/utils/system-insets';
@@ -279,8 +280,18 @@
 	const pillIndex = $derived(scrubIndex ?? compactIndex);
 	const pillVisible = $derived(scrubbing || compactFound >= 0);
 	const pillX = $derived(scrubX ?? (slotWidth > 0 ? pillIndex * slotWidth : null));
-	const rail = $derived(!narrow && touch);
-	const sidebar = $derived(!narrow && !touch);
+	/* A touch device can ask for the desktop shell: a big tablet in landscape has
+	   the room for a sidebar, and a few features (pinned browse filters) only
+	   exist there. Off keeps the foldable rails. */
+	const desktopShell = $derived(settingsStore.desktopLayout && !narrow);
+	const rail = $derived(!narrow && touch && !desktopShell);
+	const sidebar = $derived(!narrow && (!touch || desktopShell));
+
+	/* Pages read this to decide whether an affordance has a home: the browse pin
+	   writes into the sidebar, which the rail does not have. */
+	$effect(() => {
+		shellStore.set(narrow ? 'tabbar' : sidebar ? 'sidebar' : 'rail');
+	});
 	const activeLibraryTab = $derived(page.url.searchParams.get('tab') ?? 'favourites');
 	const resumeItem = $derived(historyStore.items[0]);
 
