@@ -142,7 +142,7 @@
 	onclose={onClose}
 >
 	<div
-		class="dark relative flex min-h-0 flex-col bg-[var(--menu-bg)] text-label backdrop-blur-3xl outline-none"
+		class="dark relative flex min-h-0 flex-col rounded-[18px] bg-[var(--menu-bg)] text-label backdrop-blur-3xl outline-none"
 		data-panel
 		tabindex="-1"
 	>
@@ -320,6 +320,8 @@
 		height: auto;
 		width: min(23rem, calc(100% - var(--sheet-right) - 0.75rem));
 		max-width: none;
+		/* `--app-h`, not `100dvh`: the app zooms the root for 界面缩放, so a raw
+		   viewport unit would overshoot the visible height by exactly that zoom. */
 		max-height: calc(var(--app-h) - var(--sheet-top) - var(--sheet-bottom));
 		background: transparent;
 		box-shadow: var(--elevation-menu);

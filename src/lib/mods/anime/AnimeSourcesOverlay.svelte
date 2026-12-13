@@ -57,6 +57,7 @@
 	import { enableLightDismissFallback, hideDialog, showDialog } from '#lib/utils/dialog';
 	import { getSubject } from '#lib/api/bangumi';
 	import { animeApi, describeAnimeError, isDesktop, toAnimeError } from './api';
+	import { MORPH, morph } from '#lib/utils/morph';
 	import { animeRulesStore } from './rules.svelte';
 	import { episodeLabel, formatElapsed, hostOf } from './format';
 	import AnimePlayer from './AnimePlayer.svelte';
@@ -464,6 +465,11 @@
 		}
 	}
 
+	/*
+	 * The panel becomes the film: the sheet is the surface the player grows out
+	 * of, so the two are one element across the cut instead of a dialog closing
+	 * and a black screen appearing.
+	 */
 	function play(index: number) {
 		const current = picked;
 		const currentRoad = road;
@@ -476,8 +482,7 @@
 			road: roadPosition,
 			episode: index
 		};
-		open = false;
-		playback = {
+		const request = {
 			roads,
 			roadIndex: roadPosition,
 			episodeIndex: index,
@@ -488,13 +493,20 @@
 			subjectTitle: subject.title,
 			subjectCover: subject.cover
 		};
+		void morph(() => {
+			open = false;
+			playback = request;
+		});
 	}
 
 	/* Leaving the player returns to the source panel it came from, not to the
-	   grid: the episode that failed is still on screen, one road away. */
+	   grid: the episode that failed is still on screen, one road away. The
+	   curtain shrinks back into that panel, the same move played backwards. */
 	function stopPlayback() {
-		playback = null;
-		open = true;
+		void morph(() => {
+			playback = null;
+			open = true;
+		});
 	}
 
 	function openSettings() {
@@ -535,11 +547,12 @@
 	closedby="any"
 	aria-label={subject ? `${subject.title} 番剧片源` : '番剧片源'}
 	onclose={close}
-	class="m-auto max-h-[min(44rem,calc(var(--app-h)-2rem))] w-[calc(100%-1.5rem)] max-w-[min(56rem,calc(var(--app-w)-3rem))] max-lg:m-0 max-lg:h-[var(--app-h)] max-lg:max-h-none max-lg:w-[var(--app-w)] max-lg:max-w-none"
+	class="m-auto max-h-[min(50rem,calc(var(--app-h)-1.5rem))] w-[calc(100%-1.5rem)] max-w-[min(56rem,calc(var(--app-w)-3rem))] max-lg:m-0 max-lg:h-[var(--app-h)] max-lg:max-h-none max-lg:w-[var(--app-w)] max-lg:max-w-none"
 >
 	{#if subject}
 		<div
-			class="flex h-[min(44rem,calc(var(--app-h)-3rem))] flex-col overflow-hidden rounded-[18px] border border-sep/80 bg-elev text-label shadow-float max-lg:h-full max-lg:max-h-none max-lg:rounded-none max-lg:border-0"
+			class="flex h-[min(50rem,calc(var(--app-h)-1.5rem))] flex-col overflow-hidden rounded-[18px] border border-sep/80 bg-elev text-label shadow-float max-lg:h-full max-lg:max-h-none max-lg:rounded-none max-lg:border-0"
+			style:view-transition-name={playback ? '' : MORPH.surface}
 		>
 			<header
 				class="flex items-center gap-3 border-b border-sep/60 px-5 py-3 max-lg:pt-[max(0.75rem,var(--safe-top))]"
@@ -586,7 +599,10 @@
 						use:scrollEdge={{ onchange: (state) => (detailFade = state) }}
 					>
 						<div class="relative">
-							<div class="aspect-2/3 max-h-[46vh] w-full overflow-hidden bg-fill-2 md:max-h-none">
+							<div
+								class="aspect-2/3 max-h-[46vh] w-full overflow-hidden bg-fill-2 md:max-h-none"
+								style:view-transition-name={playback ? '' : MORPH.poster}
+							>
 								<CachedImage
 									src={info?.cover ?? subject.cover}
 									alt={info?.title ?? subject.title}
@@ -605,6 +621,7 @@
 								{/if}
 								<h2
 									class="mt-1 text-[1.5rem] leading-[1.1] font-bold tracking-[-0.02em] text-balance text-white"
+									style:view-transition-name={playback ? '' : MORPH.title}
 								>
 									{info?.title ?? subject.title}
 								</h2>

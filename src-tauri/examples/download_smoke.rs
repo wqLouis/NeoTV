@@ -5,6 +5,7 @@
 //! cargo run --example download_smoke
 //! ```
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use neotv_lib::media::downloader::{self, DownloadRequest, DownloadState};
@@ -33,6 +34,7 @@ fn main() {
                         source: Some("bfzy".to_owned()),
                         cover: None,
                         episode: Some("第01集".to_owned()),
+                        headers: BTreeMap::new(),
                     },
                 );
                 println!("START {} {:?}", item.id, item.state);

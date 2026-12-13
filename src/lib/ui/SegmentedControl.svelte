@@ -36,7 +36,12 @@
 		onchange?.(next);
 	}
 
-	const heights = { sm: 'h-7 text-[11px]', md: 'h-8 text-[12px]' };
+	/* Coarse pointers get a full touch target; the pill grows with it so the
+	   thumb shadow still matches the option. */
+	const heights = {
+		sm: 'h-7 text-[11px] pointer-coarse:h-11',
+		md: 'h-8 text-[12px] pointer-coarse:h-11'
+	};
 </script>
 
 <div

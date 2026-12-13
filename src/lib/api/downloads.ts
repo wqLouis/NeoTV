@@ -40,6 +40,12 @@ export interface DownloadRequest {
 	cover?: string;
 	/** Episode label, e.g. `第03集`; omitted for films. */
 	episode?: string;
+	/**
+	 * UA / referer the host insists on. A 番剧 stream reached through a Kazumi
+	 * rule carries them, and the downloader sends them with the playlist, its
+	 * variants, the AES key and every segment.
+	 */
+	headers?: Record<string, string>;
 }
 
 export const DOWNLOAD_STATE_LABELS: Record<DownloadState, string> = {

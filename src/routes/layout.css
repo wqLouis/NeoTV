@@ -1504,6 +1504,90 @@
 	}
 }
 
+/*
+ * Shared-element transitions: the source panel expands into the player. The
+ * group is the box that travels (a panel into a full-bleed curtain); the old
+ * and new images cross-fade inside it, which is what makes one surface become
+ * the other rather than two screens swapping.
+ */
+@layer components {
+	::view-transition-group(player-surface),
+	::view-transition-group(player-poster),
+	::view-transition-group(player-title) {
+		animation-duration: 380ms;
+		animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+	}
+
+	/*
+	 * The panel dissolves early; the player is solid by the time the box has
+	 * grown. Fading both for the same length leaves a light sheet hanging over
+	 * the black frame halfway through.
+	 */
+	::view-transition-old(player-surface) {
+		animation: morph-out 150ms var(--ease-out) both;
+		mix-blend-mode: normal;
+	}
+
+	::view-transition-new(player-surface) {
+		animation: morph-in 320ms var(--ease-out) both;
+	}
+
+	::view-transition-old(player-poster) {
+		animation: morph-out 150ms var(--ease-out) both;
+	}
+
+	::view-transition-new(player-poster) {
+		animation: morph-in 240ms var(--ease-out) both;
+	}
+
+	@keyframes morph-out {
+		to {
+			opacity: 0;
+		}
+	}
+
+	@keyframes morph-in {
+		from {
+			opacity: 0;
+		}
+	}
+
+	/* The title travels as one string: no cross-fade, the glyphs move. */
+	::view-transition-old(player-title) {
+		animation: none;
+		opacity: 0;
+	}
+
+	::view-transition-new(player-title) {
+		animation: none;
+		opacity: 1;
+	}
+
+	/* Pause: the transport is one control set, so its play button and scrubber
+	   slide between the compact bar and the curtain instead of swapping. */
+	::view-transition-group(player-play),
+	::view-transition-group(player-rail) {
+		animation-duration: 320ms;
+		animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+	}
+
+	::view-transition-old(player-play),
+	::view-transition-new(player-play),
+	::view-transition-old(player-rail),
+	::view-transition-new(player-rail) {
+		animation-duration: 160ms;
+		mix-blend-mode: normal;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		::view-transition-group(*),
+		::view-transition-old(*),
+		::view-transition-new(*) {
+			animation: none !important;
+		}
+	}
+}
+
 /* Sonner keeps its motion; the surface, type and action follow our system. */
 @layer components {
 	/*

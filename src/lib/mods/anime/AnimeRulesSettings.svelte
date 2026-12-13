@@ -386,7 +386,7 @@
 								disabled={updating}
 								aria-label={`删除 ${entry.rule.name}`}
 								onclick={() => confirmDelete(entry)}
-								class="press inline-flex h-7 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-label-2 transition-colors hover:bg-fill hover:text-bad disabled:opacity-35"
+								class="press tap inline-flex h-7 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-label-2 transition-colors hover:bg-fill hover:text-bad disabled:opacity-35"
 							>
 								<Trash size={12} aria-hidden="true" />
 								删除

@@ -25,12 +25,18 @@ function isFullBleed(dialog: HTMLDialogElement) {
 
 function entryKeyframe(dialog: HTMLDialogElement) {
 	/*
-	 * Sheets slide, they do not fade. A sheet is opaque and covers most of the
-	 * screen, so animating its opacity shows the page through it — the grid and
-	 * its text ghost past underneath while it travels, which reads as a flicker
-	 * on a phone. The scrim carries the fade; the sheet only moves.
+	 * Nothing here fades a sheet, because a sheet is opaque and large: animating
+	 * its opacity shows the page through it, so the grid ghosts past underneath
+	 * while it travels. The scrim carries the fade; the sheet only moves.
+	 *
+	 * A trailing sheet is the small floating panel, so it pops instead of
+	 * sliding a whole screen — a short travel and a touch of scale, transform
+	 * only (it carries a `backdrop-filter`, and animating opacity across that
+	 * makes the blur flash over a video, which is what a broken pop looks like).
 	 */
-	if (dialog.dataset.sheet === 'trailing') return { opacity: 1, transform: 'translateX(100%)' };
+	if (dialog.dataset.sheet === 'trailing') {
+		return { opacity: 1, transform: 'translateX(14%) scale(0.985)' };
+	}
 	if (dialog.dataset.sheet === 'bottom' || isFullBleed(dialog)) {
 		return { opacity: 1, transform: 'translateY(100%)' };
 	}

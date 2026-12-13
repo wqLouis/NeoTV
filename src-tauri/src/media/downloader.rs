@@ -65,6 +65,30 @@ pub struct DownloadRequest {
     /// Episode label, e.g. `第01集`; omitted for films.
     #[serde(default)]
     pub episode: Option<String>,
+    /// UA / referer a playback rule wants on its own media traffic. A 番剧
+    /// stream is reached through a Kazumi rule, so the headers that unlock the
+    /// playlist also unlock its variants, keys and segments. Empty for hosts
+    /// that gate nothing, and then every request is unchanged.
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+}
+
+/// The rule's headers in the shape [`http`] takes them; it forwards only the
+/// allowlisted ones (UA, referer, origin).
+///
+/// An empty map means the same thing as none at all — the frontend always
+/// sends the field.
+fn header_map(request: &DownloadRequest) -> Option<HashMap<String, String>> {
+    match request.headers.is_empty() {
+        true => None,
+        false => Some(
+            request
+                .headers
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+        ),
+    }
 }
 
 /// Where a download stands.
@@ -296,7 +320,10 @@ async fn run(task: &Arc<Task>, root: &Path) -> Result<PathBuf, String> {
         .await
         .map_err(|err| format!("无法创建下载目录 {}: {err}", root.display()))?;
 
-    let plan = prepare_plan(&task.request.url).await?;
+    /* One header set for the whole walk: a rule's UA gates the playlist, its
+    variants, the AES key and every segment alike. */
+    let headers = header_map(&task.request);
+    let plan = prepare_plan(&task.request.url, headers.as_ref()).await?;
     task.total
         .store(plan.segments.len() as u64, Ordering::Relaxed);
     *task.duration.lock() = Some(plan.duration());
@@ -305,8 +332,8 @@ async fn run(task: &Arc<Task>, root: &Path) -> Result<PathBuf, String> {
     let target = root.join(format!("{stem}.mp4"));
     *task.path.lock() = Some(target.clone());
 
-    let keys = resolve_keys(&plan).await?;
-    let source = walk_plan(task, &plan, &keys, root, &stem).await?;
+    let keys = resolve_keys(&plan, headers.as_ref()).await?;
+    let source = walk_plan(task, &plan, &keys, headers.as_ref(), root, &stem).await?;
     task.cancel_check()?;
 
     match source {
@@ -346,9 +373,14 @@ enum Source {
 }
 
 /// Fetches the playlist with advert segments already removed, and flattens it.
-async fn prepare_plan(url: &str) -> Result<DownloadPlan, String> {
+async fn prepare_plan(
+    url: &str,
+    headers: Option<&HashMap<String, String>>,
+) -> Result<DownloadPlan, String> {
     let clean = url.split('#').next().unwrap_or(url).trim().to_owned();
-    let content = m3u8::fetch_content(&clean, true)
+    /* `fetch_content_with_headers` walks the master playlist itself and sends
+    the same headers with every document it reads. */
+    let content = m3u8::fetch_content_with_headers(&clean, true, headers)
         .await
         .map_err(|err| format!("无法解析播放列表: {err}"))?;
 
@@ -365,7 +397,10 @@ async fn prepare_plan(url: &str) -> Result<DownloadPlan, String> {
 }
 
 /// Fetches every distinct AES-128 key once and returns them by URI.
-async fn resolve_keys(plan: &DownloadPlan) -> Result<HashMap<String, Vec<u8>>, String> {
+async fn resolve_keys(
+    plan: &DownloadPlan,
+    headers: Option<&HashMap<String, String>>,
+) -> Result<HashMap<String, Vec<u8>>, String> {
     let mut keys = HashMap::new();
 
     for key in plan
@@ -377,7 +412,7 @@ async fn resolve_keys(plan: &DownloadPlan) -> Result<HashMap<String, Vec<u8>>, S
             continue;
         }
 
-        let (data, _) = http::fetch_bytes(&key.uri, None)
+        let (data, _) = http::fetch_bytes_with_headers(&key.uri, None, headers)
             .await
             .map_err(|err| format!("无法获取解密密钥: {err}"))?;
 
@@ -396,6 +431,7 @@ async fn walk_plan(
     task: &Arc<Task>,
     plan: &DownloadPlan,
     keys: &HashMap<String, Vec<u8>>,
+    headers: Option<&HashMap<String, String>>,
     root: &Path,
     stem: &str,
 ) -> Result<Source, String> {
@@ -411,7 +447,7 @@ async fn walk_plan(
     let mut sink = tokio::io::BufWriter::with_capacity(1 << 20, file);
 
     if let Some(init) = &plan.init {
-        let (data, _) = http::fetch_bytes(init, None)
+        let (data, _) = http::fetch_bytes_with_headers(init, None, headers)
             .await
             .map_err(|err| format!("无法获取初始化片段: {err}"))?;
         sink.write_all(&data)
@@ -422,6 +458,7 @@ async fn walk_plan(
     write_segments(
         plan,
         keys,
+        headers,
         &mut sink,
         || task.cancel.load(Ordering::Relaxed),
         |written| {
@@ -459,6 +496,7 @@ async fn walk_plan(
 async fn write_segments<W, Cancelled, Segment>(
     plan: &DownloadPlan,
     keys: &HashMap<String, Vec<u8>>,
+    headers: Option<&HashMap<String, String>>,
     sink: &mut W,
     cancelled: Cancelled,
     mut on_segment: Segment,
@@ -468,6 +506,10 @@ where
     Cancelled: Fn() -> bool,
     Segment: FnMut(usize),
 {
+    /* Segments are fetched from spawned tasks, so the headers travel as a
+    shared copy rather than a borrow. */
+    let headers: Option<Arc<HashMap<String, String>>> =
+        headers.map(|headers| Arc::new(headers.clone()));
     let mut queue: JoinSet<(usize, Result<Bytes, String>)> = JoinSet::new();
     let mut fetched: BTreeMap<usize, Bytes> = BTreeMap::new();
     let mut next_fetch = 0usize;
@@ -482,9 +524,10 @@ where
             let index = next_fetch;
             let uri = plan.segments[index].uri.clone();
             let decrypt = decryptor(&plan.segments[index], keys);
+            let headers = headers.clone();
 
             queue.spawn(async move {
-                let data = http::fetch_bytes(&uri, None).await;
+                let data = http::fetch_bytes_with_headers(&uri, None, headers.as_deref()).await;
                 let data = match data {
                     Ok((bytes, _content_type)) => bytes,
                     Err(err) => return (index, Err(format!("无法获取片段: {err}"))),
@@ -1031,6 +1074,48 @@ mod tests {
         format!("http://{addr}")
     }
 
+    /// [`serve`], keeping the request head of every hit so a test can see
+    /// which headers actually travelled.
+    async fn serve_recording(routes: Vec<(String, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let routes = Arc::new(routes);
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+
+        let recorder = Arc::clone(&seen);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let routes = Arc::clone(&routes);
+                let recorder = Arc::clone(&recorder);
+                tokio::spawn(async move {
+                    let mut request = [0u8; 2048];
+                    let read = socket.read(&mut request).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..read]).into_owned();
+                    let path = request.split_whitespace().nth(1).unwrap_or("/");
+                    recorder.lock().push(request.clone());
+
+                    let body = Arc::clone(&routes)
+                        .iter()
+                        .find(|(route, _)| route == path)
+                        .map(|(_, body)| body.clone())
+                        .unwrap_or_default();
+
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(header.as_bytes()).await;
+                    let _ = socket.write_all(&body).await;
+                });
+            }
+        });
+
+        (format!("http://{addr}"), seen)
+    }
+
     /// AES-128-CBC with the PKCS#7 padding HLS hosts apply.
     fn seal(data: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Vec<u8> {
         use cbc::cipher::BlockEncryptMut;
@@ -1088,14 +1173,14 @@ mod tests {
             .unwrap();
         let plan = m3u8::download_plan(&content);
         assert_eq!(plan.segments.len(), 3);
-        let keys = resolve_keys(&plan).await.unwrap();
+        let keys = resolve_keys(&plan, None).await.unwrap();
 
         let dir = tempfile::tempdir().unwrap();
         let ts_path = dir.path().join("download.ts");
         let mp4_path = dir.path().join("download.mp4");
 
         let mut sink = tokio::io::BufWriter::new(tokio::fs::File::create(&ts_path).await.unwrap());
-        let written = write_segments(&plan, &keys, &mut sink, || false, |_| {})
+        let written = write_segments(&plan, &keys, None, &mut sink, || false, |_| {})
             .await
             .unwrap();
         sink.flush().await.unwrap();
@@ -1156,10 +1241,75 @@ mod tests {
 
         let mut sink =
             tokio::io::BufWriter::new(tempfile::tempfile().map(tokio::fs::File::from_std).unwrap());
-        let result = write_segments(&plan, &HashMap::new(), &mut sink, || true, |_| {}).await;
+        let result = write_segments(&plan, &HashMap::new(), None, &mut sink, || true, |_| {}).await;
 
         assert_eq!(result, Err("已取消".to_owned()));
         drop(sink);
+    }
+
+    /// A 番剧 download is gated twice: the rule's UA opens the playlist, and
+    /// the same UA has to open its key and its segments or every fetch 403s.
+    #[tokio::test]
+    async fn a_rules_headers_reach_the_playlist_key_and_segments() {
+        let key = [5u8; 16];
+        let iv = [0u8; 16];
+        let routes = vec![
+            (
+                "/index.m3u8".to_owned(),
+                b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n\
+                  #EXT-X-MEDIA-SEQUENCE:0\n\
+                  #EXT-X-KEY:METHOD=AES-128,URI=\"/key\"\n\
+                  #EXTINF:2,\n/s0.ts\n#EXT-X-ENDLIST\n"
+                    .to_vec(),
+            ),
+            ("/key".to_owned(), key.to_vec()),
+            ("/s0.ts".to_owned(), seal(&[7u8; 32], &key, &iv)),
+        ];
+        let (base, seen) = serve_recording(routes).await;
+
+        let request = DownloadRequest {
+            url: format!("{base}/index.m3u8"),
+            title: "葬送的芙莉莲".to_owned(),
+            source: Some("演示规则".to_owned()),
+            cover: None,
+            episode: Some("第 1 集".to_owned()),
+            headers: BTreeMap::from([
+                (
+                    "referer".to_owned(),
+                    "https://rule.example/play/1".to_owned(),
+                ),
+                ("user-agent".to_owned(), "RuleUA/1.0".to_owned()),
+            ]),
+        };
+        let headers = header_map(&request);
+
+        let plan = prepare_plan(&request.url, headers.as_ref()).await.unwrap();
+        let keys = resolve_keys(&plan, headers.as_ref()).await.unwrap();
+        let mut sink =
+            tokio::io::BufWriter::new(tempfile::tempfile().map(tokio::fs::File::from_std).unwrap());
+        let written = write_segments(&plan, &keys, headers.as_ref(), &mut sink, || false, |_| {})
+            .await
+            .unwrap();
+        sink.flush().await.unwrap();
+        drop(sink);
+
+        assert_eq!(written, 1);
+
+        let seen = seen.lock();
+        let paths: Vec<&str> = seen
+            .iter()
+            .filter_map(|head| head.split_whitespace().nth(1))
+            .collect();
+        assert_eq!(paths, ["/index.m3u8", "/key", "/s0.ts"], "{seen:?}");
+
+        for head in seen.iter() {
+            let head = head.to_ascii_lowercase();
+            assert!(head.contains("user-agent: ruleua/1.0"), "{head}");
+            assert!(
+                head.contains("referer: https://rule.example/play/1"),
+                "{head}"
+            );
+        }
     }
 
     fn request(title: &str, url: &str, episode: Option<&str>) -> DownloadRequest {
@@ -1169,6 +1319,7 @@ mod tests {
             source: Some("ffzy".to_owned()),
             cover: None,
             episode: episode.map(str::to_owned),
+            headers: BTreeMap::new(),
         }
     }
 
@@ -1213,6 +1364,7 @@ mod tests {
             source: None,
             cover: None,
             episode: Some("第01集".to_owned()),
+            headers: BTreeMap::new(),
         };
         assert_eq!(file_stem(&request), "狂飙 第01集");
 

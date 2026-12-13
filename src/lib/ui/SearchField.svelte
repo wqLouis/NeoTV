@@ -54,7 +54,7 @@
 	// 18px of artwork, centred; `::after` grows the tap target to 24px on
 	// touch pointers without growing the circle or the pill.
 	const clearClass = $derived(
-		`press absolute top-1/2 ${metrics[size].inset} ${coarseInset} grid size-[18px] -translate-y-1/2 place-items-center rounded-full bg-fill-3 text-label-2 after:absolute after:inset-0 after:rounded-full after:content-[''] hover:bg-fill-3 hover:text-label pointer-coarse:after:-inset-[3px]`
+		`press absolute top-1/2 ${metrics[size].inset} ${coarseInset} grid size-[18px] -translate-y-1/2 place-items-center rounded-full bg-fill-3 text-label-2 after:absolute after:inset-0 after:rounded-full after:content-[''] hover:bg-fill-3 hover:text-label pointer-coarse:after:-inset-[13px]`
 	);
 
 	export function focus() {

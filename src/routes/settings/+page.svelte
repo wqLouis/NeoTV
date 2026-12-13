@@ -341,7 +341,7 @@
 						type="button"
 						disabled={cacheBusy}
 						onclick={clearCache}
-						class="press h-7 rounded-[7px] bg-fill px-2.5 text-[11.5px] font-medium text-label transition-colors hover:bg-fill-2 disabled:opacity-40"
+						class="press tap h-7 rounded-[7px] bg-fill px-2.5 text-[11.5px] font-medium text-label transition-colors hover:bg-fill-2 disabled:opacity-40"
 					>
 						清除
 					</button>
@@ -372,7 +372,7 @@
 						type="button"
 						aria-label={`删除 ${api.name}`}
 						onclick={() => settingsStore.removeCustomApi(index)}
-						class="press grid size-6 place-items-center rounded-[4px] bg-fill text-label-2 transition-colors hover:text-bad"
+						class="press relative grid size-6 place-items-center rounded-[4px] bg-fill text-label-2 transition-colors after:absolute after:inset-0 after:content-[''] hover:text-bad pointer-coarse:after:-inset-2.5"
 					>
 						<TrashSimple size={11} aria-hidden="true" />
 					</button>
@@ -404,7 +404,7 @@
 			/>
 			<button
 				type="submit"
-				class="press inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-[8px] bg-accent px-3.5 text-[12px] font-semibold text-accent-label"
+				class="press tap inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-[8px] bg-accent px-3.5 text-[12px] font-semibold text-accent-label"
 			>
 				<Plus size={11} weight="bold" aria-hidden="true" />
 				添加
@@ -417,7 +417,7 @@
 	<SettingsGroup title="关于">
 		<SettingsRow label="NeoTV" description="免费、无账号的在线视频搜索与播放客户端">
 			{#snippet trailing()}
-				<span class="tnum text-[11px] text-label-3">0.0.1</span>
+				<span class="tnum text-[11px] text-label-3">{__APP_VERSION__}</span>
 			{/snippet}
 		</SettingsRow>
 		<SettingsRow label="开源项目" description="github.com/wqLouis/NeoTV">
@@ -426,7 +426,7 @@
 					href="https://github.com/wqLouis/NeoTV"
 					target="_blank"
 					rel="noreferrer"
-					class="control rounded-[5px] px-2 py-0.5 text-[11px] text-label-2 transition-colors hover:text-label"
+					class="control relative rounded-[5px] px-2 py-0.5 text-[11px] text-label-2 transition-colors after:absolute after:inset-0 after:rounded-[5px] after:content-[''] hover:text-label pointer-coarse:after:-inset-[13px]"
 				>
 					打开
 				</a>
@@ -440,7 +440,7 @@
 		<button
 			type="button"
 			onclick={resetSettings}
-			class="flex w-full items-center px-4 py-2.5 text-left text-[12px] text-bad transition-colors hover:bg-fill/50"
+			class="tap flex w-full items-center px-4 py-2.5 text-left text-[12px] text-bad transition-colors hover:bg-fill/50"
 		>
 			恢复默认设置
 		</button>

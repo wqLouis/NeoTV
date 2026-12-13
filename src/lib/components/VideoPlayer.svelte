@@ -15,6 +15,7 @@
 	import type { HlsConfig } from 'hls.js';
 	import PlayerControls from './PlayerControls.svelte';
 	import PlayerSettingsPopup from './PlayerSettingsPopup.svelte';
+	import { MORPH, morph } from '#lib/utils/morph';
 	import Spinner from '#lib/ui/Spinner.svelte';
 
 	interface Episode {
@@ -239,12 +240,23 @@
 		}, 3200);
 	}
 
+	/*
+	 * Pause and resume are one control set in two places: the transport morphs
+	 * between the compact bar and the curtain instead of one disappearing while
+	 * the other fades in, so the buttons never leave the screen.
+	 */
 	function togglePlay() {
 		if (!videoEl || !src) return;
 		if (videoEl.paused) {
-			void videoEl.play().catch(() => {});
+			void morph(() => {
+				playing = true;
+				void videoEl.play().catch(() => {});
+			});
 		} else {
-			videoEl.pause();
+			void morph(() => {
+				playing = false;
+				videoEl.pause();
+			});
 		}
 		showControlsTemporarily();
 	}
@@ -986,6 +998,7 @@
 
 <div
 	class="relative h-full w-full bg-black select-none"
+	style:view-transition-name={MORPH.surface}
 	class:cursor-none={!showControls && playing}
 	bind:this={containerEl}
 	onpointermove={handleSurfacePointerMove}
@@ -1054,6 +1067,7 @@
 		bind:this={videoEl}
 		src={type === 'native' && src ? src : undefined}
 		{poster}
+		style:view-transition-name={poster ? MORPH.poster : ''}
 		class="h-full w-full bg-black {fitClass} select-none"
 		playsinline
 		onplay={handlePlay}

@@ -1,7 +1,12 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { toast } from 'svelte-sonner';
+	import { resolve as route } from '$app/paths';
+	import { goto } from '$app/navigation';
+	import { isTauri } from '@tauri-apps/api/core';
 	import VideoPlayer from '#lib/components/VideoPlayer.svelte';
+	import { downloadErrorMessage } from '#lib/api/downloads';
+	import { downloadsStore } from '#lib/stores/downloads.svelte';
 	import { historyStore } from '#lib/stores/history.svelte';
 	import { settingsStore } from '#lib/stores/settings.svelte';
 	import { setImmersive, setOrientation } from '#lib/utils/system-insets';
@@ -62,6 +67,56 @@
 		road ? episodeLabel(road.identifiers, activeEpisode) : `第 ${activeEpisode + 1} 集`
 	);
 	const described = $derived(describeAnimeError(error));
+
+	/*
+	 * Offline copy. A 番剧 stream is reached through a rule, so the download is
+	 * the resolved playlist itself — query string intact — with the rule's UA
+	 * and referer, or every fetch from the downloader would be refused. Only a
+	 * ready HLS episode in the desktop build can be asked for; the sheet hides
+	 * the action otherwise, and a browser preview never calls the command.
+	 */
+	const downloadTitle = $derived(subjectTitle ?? title);
+	const canDownload = $derived(
+		isTauri() && status === 'ready' && media?.kind === 'hls' && Boolean(media?.url)
+	);
+	const downloadCurrent = $derived(
+		downloadsStore.find({
+			title: downloadTitle,
+			source: ruleName,
+			episode: episodeName
+		})
+	);
+	let downloadBusy = $state(false);
+
+	async function downloadEpisode() {
+		/* Already queued, running or on disk: the chip is a way to the list, not
+		   a second copy of the same episode. */
+		if (downloadCurrent) {
+			goto(route('/downloads'));
+			return;
+		}
+		if (downloadBusy || !canDownload || !media) return;
+		downloadBusy = true;
+		try {
+			await downloadsStore.start({
+				url: media.url,
+				title: downloadTitle,
+				source: ruleName,
+				cover: subjectCover,
+				episode: episodeName,
+				headers: media.headers
+			});
+			toast.success('已加入下载', {
+				description: episodeName,
+				action: { label: '查看', onClick: () => goto(route('/downloads')) }
+			});
+		} catch (cause) {
+			console.error('[AnimePlayer] download_start failed:', cause);
+			toast.error('无法开始下载', { description: downloadErrorMessage(cause) });
+		} finally {
+			downloadBusy = false;
+		}
+	}
 
 	/* 播放设置 lists the roads as 线路, so a failed episode is one tap from
 	   another source without the player ever leaving the screen. */
@@ -217,6 +272,9 @@
 		if (primed) return;
 		primed = true;
 		untrack(() => {
+			/* One snapshot, no polling: the sheet only needs to know whether
+			   this episode is already in the folder. */
+			void downloadsStore.ensureLoaded();
 			if (roads.length === 0) {
 				error = { code: 'no_results', message: '这条结果没有可播放的剧集' };
 				status = 'error';
@@ -255,7 +313,7 @@
 	<VideoPlayer
 		src={media?.url ?? ''}
 		type={media?.kind === 'hls' ? 'hls' : 'native'}
-		poster=""
+		poster={subjectCover ?? ''}
 		title={`${title} · ${episodeName}`}
 		{episodes}
 		requestHeaders={media?.headers ?? {}}
@@ -268,5 +326,7 @@
 		availableSources={lineOptions}
 		currentSourceIndex={activeRoad}
 		onSourceChange={handleSourceChange}
+		onDownload={canDownload ? downloadEpisode : undefined}
+		downloadStarted={Boolean(downloadCurrent)}
 	/>
 </div>

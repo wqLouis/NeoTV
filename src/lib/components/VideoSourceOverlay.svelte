@@ -25,6 +25,7 @@
 	import { WarningCircle } from 'phosphor-svelte';
 	import { toast } from 'svelte-sonner';
 	import { enableLightDismissFallback, hideDialog, showDialog } from '#lib/utils/dialog';
+	import { MORPH, morph } from '#lib/utils/morph';
 	import { scrollEdge } from '#lib/actions/scroll-edge';
 
 	interface AvailableSource {
@@ -214,8 +215,9 @@
 		}
 	});
 
-	// Set while an intentional navigation to the player is in progress.
-	let navigatingToPlayer = false;
+	// Set while an intentional navigation to the player is in progress. Reactive
+	// because the panel drops its morph name the moment the player takes over.
+	let navigatingToPlayer = $state(false);
 
 	beforeNavigate((navigation) => {
 		if (open && !navigatingToPlayer) {
@@ -248,7 +250,7 @@
 	const sheetHeight = $derived(
 		sheetRows <= 6
 			? 'h-[min(30rem,calc(var(--app-h)-3rem))]'
-			: 'h-[min(44rem,calc(var(--app-h)-3rem))]'
+			: 'h-[min(50rem,calc(var(--app-h)-1.5rem))]'
 	);
 
 	/* Emphasis is earned: only a list actually ranked by measured speeds may
@@ -362,7 +364,11 @@
 			`source=${encodeURIComponent(bestSource.result.source_code)}`,
 			`title=${encodeURIComponent(group.name)}`
 		].join('&');
-		goto(resolve(`/player?${query}`));
+		/* The sheet is the surface the player grows out of, so the route change
+		   joins the same snapshot instead of cross-fading behind a black screen. */
+		void morph(async () => {
+			await goto(resolve(`/player?${query}`));
+		});
 	}
 
 	function handleClose() {
@@ -413,11 +419,12 @@
 	closedby="any"
 	aria-label={item ? `${item.title} 播放源` : '播放源'}
 	onclose={handleClose}
-	class="m-auto max-h-[min(44rem,calc(var(--app-h)-2rem))] w-[calc(100%-1.5rem)] max-w-[min(56rem,calc(var(--app-w)-3rem))] max-lg:m-0 max-lg:h-[var(--app-h)] max-lg:max-h-none max-lg:w-[var(--app-w)] max-lg:max-w-none"
+	class="m-auto max-h-[min(50rem,calc(var(--app-h)-1.5rem))] w-[calc(100%-1.5rem)] max-w-[min(56rem,calc(var(--app-w)-3rem))] max-lg:m-0 max-lg:h-[var(--app-h)] max-lg:max-h-none max-lg:w-[var(--app-w)] max-lg:max-w-none"
 >
 	{#if item}
 		<div
 			class="flex {sheetHeight} flex-col overflow-hidden rounded-[18px] border border-sep/80 bg-elev text-label shadow-float focus-visible:outline-none max-lg:h-full max-lg:max-h-none max-lg:rounded-none max-lg:border-0"
+			style:view-transition-name={navigatingToPlayer ? '' : MORPH.surface}
 			data-panel
 			tabindex="-1"
 		>
@@ -506,7 +513,10 @@
 						use:scrollEdge={{ onchange: (state) => (detailFade = state) }}
 					>
 						<div class="relative">
-							<div class="aspect-2/3 max-h-[62vh] w-full overflow-hidden bg-fill-2 md:max-h-none">
+							<div
+								class="aspect-2/3 max-h-[62vh] w-full overflow-hidden bg-fill-2 md:max-h-none"
+								style:view-transition-name={navigatingToPlayer ? '' : MORPH.poster}
+							>
 								<CachedImage
 									src={item.cover_url || item.cover}
 									alt={item.title}

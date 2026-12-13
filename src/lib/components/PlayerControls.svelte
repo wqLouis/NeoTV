@@ -18,6 +18,7 @@
 	} from 'phosphor-svelte';
 	import { formatDuration } from '#lib/utils/format';
 	import PlayerSlider from './PlayerSlider.svelte';
+	import { MORPH } from '#lib/utils/morph';
 
 	interface CacheStats {
 		count: number;
@@ -197,6 +198,16 @@
 		if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 		return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 	}
+	/*
+	 * Names for the pause transition. Only the layer that is on screen carries
+	 * them: two elements may never hold one name at once, and the swap happens
+	 * inside the transition, so the old snapshot names the compact button and the
+	 * new one names the curtain's.
+	 */
+	const playName = $derived(curtainShown ? MORPH.play : '');
+	const compactPlayName = $derived(curtainShown ? '' : MORPH.play);
+	const railName = $derived(curtainShown ? MORPH.rail : '');
+	const compactRailName = $derived(curtainShown ? '' : MORPH.rail);
 </script>
 
 <div
@@ -240,6 +251,7 @@
 				<div class="max-w-[min(48rem,86vw)]">
 					<h1
 						class="text-shadow-hero text-[clamp(1.75rem,4.4vw,3.5rem)] leading-[1.04] font-bold tracking-[-0.025em] text-balance text-white"
+						style:view-transition-name={MORPH.title}
 					>
 						{title}
 					</h1>
@@ -267,6 +279,7 @@
 				<button
 					type="button"
 					class="press pointer-events-auto grid size-14 place-items-center rounded-full bg-accent text-accent-label shadow-float transition-[filter] hover:brightness-105"
+					style:view-transition-name={playName}
 					bind:this={playCurtain}
 					aria-label={playing ? '暂停' : '播放'}
 					onclick={onTogglePlay}
@@ -293,7 +306,11 @@
 			</div>
 
 			<!-- Scrubber: the same row as the compact panel, scaled to the curtain. -->
-			<div class="mt-6 flex items-center gap-3" bind:this={railCurtain}>
+			<div
+				class="mt-6 flex items-center gap-3"
+				style:view-transition-name={railName}
+				bind:this={railCurtain}
+			>
 				<span class="tnum w-12 shrink-0 text-[11px] font-medium text-white/72">
 					{formatDuration(shownTime)}
 				</span>
@@ -443,7 +460,11 @@
 			<div
 				class="{chrome} pointer-events-auto mx-auto w-full max-w-[46rem] rounded-[16px] px-3 pt-3 pb-2"
 			>
-				<div class="flex items-center gap-3" bind:this={railCompact}>
+				<div
+					class="flex items-center gap-3"
+					style:view-transition-name={compactRailName}
+					bind:this={railCompact}
+				>
 					<span class="tnum w-12 shrink-0 text-[11px] font-medium text-white/72">
 						{formatDuration(shownTime)}
 					</span>
@@ -467,6 +488,7 @@
 					<button
 						type="button"
 						class={playButton}
+						style:view-transition-name={compactPlayName}
 						bind:this={playCompact}
 						aria-label={playing ? '暂停' : '播放'}
 						onclick={onTogglePlay}

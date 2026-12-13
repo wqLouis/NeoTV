@@ -3,6 +3,7 @@
 	import { resolve } from '$app/paths';
 	import { goto } from '$app/navigation';
 	import { afterNavigate, onNavigate } from '$app/navigation';
+	import { morphing } from '#lib/utils/morph';
 	import { onMount } from 'svelte';
 	import {
 		House,
@@ -388,6 +389,8 @@
 
 	onNavigate((navigation) => {
 		viewTransitionActive = false;
+		/* A surface that is morphing into the player owns the snapshot. */
+		if (morphing()) return;
 		sameSurfaceNavigation =
 			navigation.from !== null && navigation.from.url.pathname === navigation.to?.url.pathname;
 		/* Tab changes on one route (片库 收藏 ⇄ 历史) swap a list, not a page:
@@ -438,7 +441,7 @@
 		mainEl?.scrollTo({ top: 0 });
 		moreBelow = false;
 		endScrub();
-		if (!viewTransitionActive && !sameSurfaceNavigation) playEnter();
+		if (!viewTransitionActive && !sameSurfaceNavigation && !morphing()) playEnter();
 	});
 
 	/* Cross-fade the content when the route changes; transform + opacity only. */

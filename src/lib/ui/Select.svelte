@@ -172,7 +172,7 @@
 	aria-label={label}
 	onclick={toggle}
 	onkeydown={onTriggerKeydown}
-	class="field inline-flex min-w-0 items-center justify-between gap-1.5 rounded-full border-0 text-left text-label outline-none {metrics[
+	class="field tap inline-flex min-w-0 items-center justify-between gap-1.5 rounded-full border-0 text-left text-label outline-none {metrics[
 		size
 	]} {className}"
 >
@@ -213,7 +213,7 @@
 				event.preventDefault();
 				choose(index);
 			}}
-			class="flex h-7 cursor-default items-center gap-2 rounded-[7px] px-2 text-[13px] transition-colors duration-(--dur-1)
+			class="flex h-7 cursor-default items-center gap-2 rounded-[7px] px-2 text-[13px] transition-colors duration-(--dur-1) pointer-coarse:h-11
 				{activeIndex === index ? 'bg-accent text-accent-label' : 'text-label'}"
 		>
 			<span class="grid size-[13px] shrink-0 place-items-center">

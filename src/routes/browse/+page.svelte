@@ -874,14 +874,14 @@
 				<button
 					type="button"
 					onclick={resetFilters}
-					class="press h-8 rounded-full px-3 text-[12.5px] font-medium text-label-2 hover:text-label"
+					class="press h-8 rounded-full px-3 text-[12.5px] font-medium text-label-2 hover:text-label pointer-coarse:h-11 pointer-coarse:px-4"
 				>
 					重置
 				</button>
 				<button
 					type="button"
 					onclick={() => (filtersOpen = false)}
-					class="press h-8 rounded-full bg-accent px-4 text-[12.5px] font-semibold text-accent-label"
+					class="press h-8 rounded-full bg-accent px-4 text-[12.5px] font-semibold text-accent-label pointer-coarse:h-11 pointer-coarse:px-5"
 				>
 					完成
 				</button>
@@ -1001,7 +1001,7 @@
 				type="button"
 				onclick={togglePin}
 				aria-pressed={pinned}
-				class="press mt-6 inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[10px] border text-[12.5px] font-medium transition-colors {pinned
+				class="press mt-6 inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[10px] border text-[12.5px] font-medium transition-colors pointer-coarse:h-11 {pinned
 					? 'border-transparent bg-accent-soft text-accent-text'
 					: 'border-sep bg-fill/60 text-label-2'}"
 			>
