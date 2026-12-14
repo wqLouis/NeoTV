@@ -81,11 +81,17 @@
 	}
 </script>
 
+<!--
+	Closed, the panel is 0 wide and invisible, so its box must cost the row
+	exactly nothing. The start margin is the safe-area inset (up to 2rem on a
+	phone with round corners), so the end margin has to cancel that same value,
+	not a flat half-rem — otherwise the whole app leans right by the difference.
+-->
 <aside
 	class="material-sidebar relative z-40 m-2 mr-0 flex shrink-0 flex-col overflow-hidden rounded-[18px] transition-[width,margin,opacity] duration-(--dur-3) ease-(--ease-standard)"
 	style="width: {open ? '14.5rem' : '0rem'}; margin-inline-end: {open
 		? '0rem'
-		: '-0.5rem'}; margin-top: calc(0.5rem + var(--safe-top)); margin-bottom: calc(0.5rem + var(--safe-bottom)); margin-left: max(0.5rem, var(--safe-left), var(--corner-safe)); opacity: {open
+		: 'calc(0px - max(0.5rem, var(--safe-left), var(--corner-safe)))'}; margin-top: calc(0.5rem + var(--safe-top)); margin-bottom: calc(0.5rem + var(--safe-bottom)); margin-left: max(0.5rem, var(--safe-left), var(--corner-safe)); opacity: {open
 		? 1
 		: 0};"
 	aria-label="主导航"
