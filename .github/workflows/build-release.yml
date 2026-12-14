@@ -276,6 +276,23 @@ jobs:
           workspaces: src-tauri -> target
           key: android-arm64
 
+      # Gradle resolves the Android toolchain — AGP, Kotlin and the Kotlin DSL
+      # plugin — from Maven Central and the plugin portal on every run, and both
+      # answer "missing" often enough to fail a release: that is exactly how
+      # v0.2.5 died, while the same versions resolved fine minutes earlier.
+      # Keep the module cache around so a re-run, or a retry below, can walk the
+      # graph without asking the network at all.
+      - name: Cache Gradle
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/jars-9
+            ~/.gradle/wrapper/dists
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('package.json', 'src-tauri/Cargo.toml') }}-v1
+          restore-keys: |
+            gradle-android-${{ runner.os }}-
+
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -344,7 +361,25 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          bunx tauri android build --verbose --apk --target aarch64 2>&1 | tee -a build-android.log
+          # An outage on Maven Central or the plugin portal fails configuration
+          # before a single line compiles, which says nothing about this code.
+          # Three tries, with the daemon stopped in between: a Gradle daemon
+          # remembers the dependency miss it just saw, so reusing it would fail
+          # the retry the same way.
+          for attempt in 1 2 3; do
+            echo "::group::Build attempt ${attempt}/3"
+            if bunx tauri android build --verbose --apk --target aarch64 2>&1 | tee -a build-android.log; then
+              echo "::endgroup::"
+              exit 0
+            fi
+            echo "::endgroup::"
+            if [ "$attempt" = 3 ]; then break; fi
+            (cd src-tauri/gen/android && ./gradlew --stop) || true
+            echo "::warning::APK build attempt ${attempt} failed; retrying in $((attempt * 15))s"
+            sleep $((attempt * 15))
+          done
+          echo "::error::APK build failed after 3 attempts — see build-android.log"
+          exit 1
 
       - name: Sign APK
         env:
