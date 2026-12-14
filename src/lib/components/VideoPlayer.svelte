@@ -43,6 +43,7 @@
 		onPlaybackRateChange?: (rate: number) => void;
 		onReturn?: () => void;
 		onSourceChange?: (source: { source_code: string; [key: string]: unknown }) => void;
+		onNextSource?: () => void;
 		onDownload?: () => void;
 		downloadStarted?: boolean;
 		/** Extra request headers for HLS playlist and segment fetches (a rule's UA/Referer). */
@@ -50,6 +51,13 @@
 		/** True while the caller is still resolving a playable URL: the surface
 		 *  shows its usual spinner over the film area and nothing else. */
 		resolving?: boolean;
+		/** A failure that happened before the surface had anything to play (a
+		 *  resolve that never produced a playlist). It answers in the same chip as
+		 *  a playback failure, so the viewer sees one kind of "this line is dead". */
+		failureMessage?: string | null;
+		/** Retry callback for {@link failureMessage}; playback failures keep the
+		 *  player's own retry when the caller does not supply one. */
+		onRetry?: () => void;
 	}
 
 	let {
@@ -72,10 +80,13 @@
 		onPlaybackRateChange,
 		onReturn,
 		onSourceChange,
+		onNextSource,
 		onDownload,
 		downloadStarted = false,
 		requestHeaders = {},
-		resolving = false
+		resolving = false,
+		failureMessage = null,
+		onRetry
 	}: Props = $props();
 
 	let videoEl: HTMLVideoElement;
@@ -167,63 +178,34 @@
 	$effect(() => {
 		if (!showDebug) return;
 
-		const origLog = console.log;
-		const origWarn = console.warn;
-		const origError = console.error;
-
-		const filter =
-			() =>
+		const originals = {
+			log: console.log,
+			warn: console.warn,
+			error: console.error
+		};
+		const wrap =
+			(type: 'log' | 'warn' | 'error') =>
 			(message: unknown, ...args: unknown[]) => {
 				const msg = typeof message === 'string' ? message : String(message);
-				origLog(message, ...args);
+				originals[type](message, ...args);
 				debugLogs = [
 					...debugLogs,
 					{
 						timestamp: Date.now(),
 						message: args.length > 0 ? `${msg} ${args.map((a) => String(a)).join(' ')}` : msg,
-						type: 'log' as const
+						type
 					}
 				].slice(-100);
 			};
 
-		const filterWarn =
-			() =>
-			(message: unknown, ...args: unknown[]) => {
-				const msg = typeof message === 'string' ? message : String(message);
-				origWarn(message, ...args);
-				debugLogs = [
-					...debugLogs,
-					{
-						timestamp: Date.now(),
-						message: args.length > 0 ? `${msg} ${args.map((a) => String(a)).join(' ')}` : msg,
-						type: 'warn' as const
-					}
-				].slice(-100);
-			};
-
-		const filterError =
-			() =>
-			(message: unknown, ...args: unknown[]) => {
-				const msg = typeof message === 'string' ? message : String(message);
-				origError(message, ...args);
-				debugLogs = [
-					...debugLogs,
-					{
-						timestamp: Date.now(),
-						message: args.length > 0 ? `${msg} ${args.map((a) => String(a)).join(' ')}` : msg,
-						type: 'error' as const
-					}
-				].slice(-100);
-			};
-
-		console.log = filter();
-		console.warn = filterWarn();
-		console.error = filterError();
+		console.log = wrap('log');
+		console.warn = wrap('warn');
+		console.error = wrap('error');
 
 		return () => {
-			console.log = origLog;
-			console.warn = origWarn;
-			console.error = origError;
+			console.log = originals.log;
+			console.warn = originals.warn;
+			console.error = originals.error;
 		};
 	});
 
@@ -651,7 +633,22 @@
 	/** One failure path: the surface says it, and the caller hears it too. */
 	function fail(message: string) {
 		error = message;
+		loading = false;
+		waiting = false;
+		clearTimeout(waitingTimer ?? undefined);
+		/* A dead line never keeps the chrome away: the transport is where 线路,
+		   选集 and 返回 live, and the failure is only a chip on the film. */
+		showControls = true;
+		clearTimeout(controlsTimeout);
 		onError?.(message);
+	}
+
+	/** The one thing on screen when the picture is not: spinner, or a dead line. */
+	const failure = $derived(error ?? failureMessage ?? null);
+
+	function retryFailure() {
+		if (onRetry) onRetry();
+		else void retryPlayback();
 	}
 
 	/** Swap the pipeline for a source (or for none) without remounting the stage. */
@@ -996,6 +993,7 @@
 	{downloadStarted}
 />
 
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div
 	class="relative h-full w-full bg-black select-none"
 	style:view-transition-name={MORPH.surface}
@@ -1003,51 +1001,41 @@
 	bind:this={containerEl}
 	onpointermove={handleSurfacePointerMove}
 	onclick={handleSurfaceClick}
-	onkeydown={(event) => {
-		/* Enter mirrors the tap; space belongs to the transport (window handler). */
-		if (event.target !== event.currentTarget || event.key !== 'Enter') return;
-		event.preventDefault();
-		toggleChrome();
-	}}
-	role="button"
-	tabindex="0"
-	aria-label={showControls ? '隐藏播放控件' : '显示播放控件'}
 >
-	{#if loading || waiting || resolving}
+	{#if failure}
+		<div class="pointer-events-none absolute inset-0 z-20 grid place-items-center px-6">
+			<div
+				class="player-chrome pointer-events-auto flex max-w-[min(28rem,100%)] items-center gap-2 rounded-full bg-[var(--player-chrome)] py-1.5 pr-1.5 pl-2 text-white shadow-float"
+				role="alert"
+			>
+				<span class="grid size-8 shrink-0 place-items-center rounded-full bg-white/10">
+					<WarningCircle size={18} aria-hidden="true" />
+				</span>
+				<p class="min-w-0 flex-1 text-subhead leading-snug text-white/85">{failure}</p>
+				{#if onNextSource}
+					<button
+						type="button"
+						class="press shrink-0 rounded-full bg-accent px-3 py-1.5 text-footnote font-semibold text-accent-label hover:brightness-105 pointer-coarse:min-h-10"
+						onclick={onNextSource}
+					>
+						换一条线路
+					</button>
+				{/if}
+				<button
+					type="button"
+					class="press shrink-0 rounded-full bg-white/14 px-3 py-1.5 text-footnote font-semibold text-white hover:bg-white/20 pointer-coarse:min-h-10"
+					onclick={retryFailure}
+				>
+					重试
+				</button>
+			</div>
+		</div>
+	{:else if loading || waiting || resolving}
 		<div class="pointer-events-none absolute inset-0 z-10 grid place-items-center">
 			<div
 				class="player-chrome grid size-11 place-items-center rounded-full bg-[var(--player-chrome)] text-white"
 			>
 				<Spinner class="size-5" label={loading ? '正在载入视频' : '正在缓冲'} />
-			</div>
-		</div>
-	{/if}
-
-	{#if error}
-		<div
-			class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-black/75 px-6 text-center text-white"
-			role="alert"
-		>
-			<div class="mb-1 grid size-12 place-items-center rounded-full bg-white/10">
-				<WarningCircle size={22} aria-hidden="true" />
-			</div>
-			<p class="text-[15px] font-semibold">{error}</p>
-			<p class="text-[12.5px] text-white/60">可以重试，或在播放设置里换一条线路</p>
-			<div class="mt-3 flex items-center gap-2">
-				<button
-					type="button"
-					class="press h-9 rounded-full bg-accent px-5 text-[13px] font-semibold text-accent-label shadow-float hover:brightness-105"
-					onclick={retryPlayback}
-				>
-					重试
-				</button>
-				<button
-					type="button"
-					class="player-chrome press h-9 rounded-full bg-[var(--player-chrome)] px-5 text-[13px] font-medium text-white/85 hover:bg-white/14 hover:text-white"
-					onclick={() => onReturn?.()}
-				>
-					返回
-				</button>
 			</div>
 		</div>
 	{/if}
@@ -1113,7 +1101,8 @@
 		{muted}
 		{volume}
 		{fullscreen}
-		ready={!loading && !error}
+		ready={!loading}
+		errored={Boolean(failure)}
 		{showControls}
 		{showFullscreenButton}
 		showSettings={showPopup}
@@ -1249,6 +1238,12 @@
 		to {
 			opacity: 1;
 			transform: scale(1);
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.seek-burst,
+		.seek-bubble[data-animate='true'] {
+			animation: none;
 		}
 	}
 </style>

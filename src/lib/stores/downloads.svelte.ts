@@ -7,6 +7,7 @@ import {
 	isDownloadRunning,
 	listDownloads,
 	removeDownload,
+	resumeDownload,
 	setDownloadDirectory,
 	startDownload,
 	type DownloadItem,
@@ -178,6 +179,14 @@ function createDownloadsStore() {
 		await refresh();
 	}
 
+	async function resume(id: string): Promise<DownloadItem> {
+		const item = await resumeDownload(id);
+		items = arrange([item, ...items.filter((existing) => existing.id !== item.id)]);
+		loaded = true;
+		syncBackground();
+		return item;
+	}
+
 	async function remove(id: string): Promise<void> {
 		await removeDownload(id);
 		items = items.filter((item) => item.id !== id);
@@ -230,6 +239,7 @@ function createDownloadsStore() {
 		chooseDirectory,
 		start,
 		cancel,
+		resume,
 		remove,
 		find
 	};

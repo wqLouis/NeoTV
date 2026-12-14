@@ -92,6 +92,11 @@ export async function cancelDownload(id: string): Promise<void> {
 	await invoke('download_cancel', { id });
 }
 
+export async function resumeDownload(id: string): Promise<DownloadItem> {
+	if (!isTauri()) throw new Error('需要在桌面客户端中下载');
+	return await invoke<DownloadItem>('download_resume', { id });
+}
+
 /** Refused while the task is running; cancel first. */
 export async function removeDownload(id: string): Promise<void> {
 	await invoke('download_remove', { id });

@@ -28,8 +28,8 @@
 	const current = $derived(options.find((option) => option.value === value) ?? options[0]);
 
 	const metrics = {
-		sm: 'h-7 pl-3 pr-2 text-[11.5px]',
-		md: 'h-8 pl-3.5 pr-2.5 text-[12.5px]'
+		sm: 'h-7 pl-3 pr-2 text-subhead',
+		md: 'h-8 pl-3.5 pr-2.5 text-body'
 	} as const;
 
 	function openList() {
@@ -47,6 +47,13 @@
 		triggerEl?.focus({ preventScroll: true });
 	}
 
+	function handleToggle(event: ToggleEvent) {
+		if (event.newState === 'closed' && open) {
+			open = false;
+			triggerEl?.focus({ preventScroll: true });
+		}
+	}
+
 	function toggle() {
 		if (open) close();
 		else openList();
@@ -62,15 +69,21 @@
 		onchange?.(option.value);
 	}
 
+	function setActive(index: number) {
+		activeIndex = index;
+		listEl
+			?.querySelector<HTMLElement>(`#${CSS.escape(`${uid}-option-${index}`)}`)
+			?.scrollIntoView({ block: 'nearest' });
+	}
+
 	function move(direction: 1 | -1) {
 		if (options.length === 0) return;
-		activeIndex = (activeIndex + direction + options.length) % options.length;
+		setActive((activeIndex + direction + options.length) % options.length);
 	}
 
 	let typed = '';
 	let typedAt = 0;
 
-	/* First-letter typeahead, as native popup buttons have. */
 	function typeahead(char: string) {
 		const now = Date.now();
 		typed = now - typedAt < 600 ? typed + char : char;
@@ -78,7 +91,7 @@
 		const match = options.findIndex((option) =>
 			option.label.toLocaleLowerCase().startsWith(typed.toLocaleLowerCase())
 		);
-		if (match >= 0) activeIndex = match;
+		if (match >= 0) setActive(match);
 	}
 
 	function onKeydown(event: KeyboardEvent) {
@@ -93,21 +106,16 @@
 				break;
 			case 'Home':
 				event.preventDefault();
-				activeIndex = 0;
+				setActive(0);
 				break;
 			case 'End':
 				event.preventDefault();
-				activeIndex = options.length - 1;
+				setActive(options.length - 1);
 				break;
 			case 'Enter':
 			case ' ':
 				event.preventDefault();
 				choose(activeIndex);
-				break;
-			case 'Escape':
-				event.preventDefault();
-				event.stopPropagation();
-				close();
 				break;
 			case 'Tab':
 				close();
@@ -132,13 +140,11 @@
 		if (!list) return;
 		if (open) {
 			const rect = triggerEl?.getBoundingClientRect();
-			/* Rects are visual px under zoom; placement uses layout px. */
 			const scale = getUiScale();
 			const triggerWidth = (rect?.width ?? 0) / scale;
 			list.style.minWidth = `${triggerWidth}px`;
 			if (!list.matches(':popover-open')) list.showPopover();
 			if (rect) {
-				// Popups wider than their button centre on it; narrower ones align left.
 				const offset = list.offsetWidth > triggerWidth ? (triggerWidth - list.offsetWidth) / 2 : 0;
 				placePopup(list, {
 					x: rect.left / scale + offset,
@@ -151,17 +157,6 @@
 			list.hidePopover();
 		}
 	});
-
-	$effect(() => {
-		if (!open) return;
-		const onPointerDown = (event: PointerEvent) => {
-			const target = event.target as Node;
-			if (listEl?.contains(target) || triggerEl?.contains(target)) return;
-			open = false;
-		};
-		document.addEventListener('pointerdown', onPointerDown);
-		return () => document.removeEventListener('pointerdown', onPointerDown);
-	});
 </script>
 
 <button
@@ -172,7 +167,7 @@
 	aria-label={label}
 	onclick={toggle}
 	onkeydown={onTriggerKeydown}
-	class="field tap inline-flex min-w-0 items-center justify-between gap-1.5 rounded-full border-0 text-left text-label outline-none pointer-coarse:!min-h-0 {metrics[
+	class="field tap inline-flex min-w-0 items-center justify-between gap-1.5 rounded-full border border-transparent text-left text-label focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:!min-h-0 {metrics[
 		size
 	]} {className}"
 >
@@ -189,15 +184,16 @@
 
 <div
 	bind:this={listEl}
-	popover="manual"
+	popover="auto"
 	role="listbox"
 	data-select-list
 	data-state={open ? 'open' : 'closed'}
 	tabindex="-1"
 	aria-label={label}
 	aria-activedescendant="{uid}-option-{activeIndex}"
+	ontoggle={handleToggle}
 	onkeydown={onKeydown}
-	class="custom-scroll scrollbar-hide m-0 max-h-[min(60dvh,22rem)] overflow-y-auto rounded-[12px] bg-[var(--glass-strong)] p-[5px] text-label shadow-menu backdrop-blur-3xl"
+	class="custom-scroll m-0 max-h-[min(60dvh,22rem)] overflow-y-auto rounded-tile border border-transparent bg-[var(--glass-strong)] p-[5px] text-label shadow-menu backdrop-blur-3xl"
 	style="position: fixed; inset: auto;"
 >
 	{#each options as option, index (option.value)}
@@ -213,7 +209,7 @@
 				event.preventDefault();
 				choose(index);
 			}}
-			class="flex h-7 cursor-default items-center gap-2 rounded-[7px] px-2 text-[13px] transition-colors duration-(--dur-1) pointer-coarse:h-11
+			class="flex h-7 cursor-default items-center gap-2 rounded-control px-2 text-body transition-colors duration-(--dur-1) pointer-coarse:h-11
 				{activeIndex === index ? 'bg-accent text-accent-label' : 'text-label'}"
 		>
 			<span class="grid size-[13px] shrink-0 place-items-center">

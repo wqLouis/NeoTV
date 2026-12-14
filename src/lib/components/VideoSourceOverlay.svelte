@@ -2,7 +2,7 @@
 	import { goto, beforeNavigate } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { invoke, isTauri } from '@tauri-apps/api/core';
-	import { search } from '#lib/api/search';
+	import { search, type SearchResult } from '#lib/api/search';
 	import { fetchSubjectAbstract, type DoubanAbstract, type DoubanSubject } from '#lib/api/douban';
 	import { settingsStore } from '#lib/stores/settings.svelte';
 	import { downloadsStore } from '#lib/stores/downloads.svelte';
@@ -15,7 +15,7 @@
 		type SpeedTestResult
 	} from '#lib/utils/speedTest';
 	import { SvelteMap } from 'svelte/reactivity';
-	import type { RawGroup, SearchGroup } from '#lib/utils/ranking';
+	import type { RawGroup, ScoredSource, SearchGroup } from '#lib/utils/ranking';
 	import { groupByNameAndTags, sortGroupsByScore } from '#lib/utils/ranking';
 	import CachedImage from '#lib/components/CachedImage.svelte';
 	import { Play } from 'phosphor-svelte';
@@ -33,7 +33,11 @@
 	import { disclosure } from '#lib/utils/motion';
 	import ExpandableText from '#lib/ui/ExpandableText.svelte';
 	import { downloadEpisodes, resolveEpisodes, type Episode } from '#lib/utils/download-title';
-	import EpisodeDownloadPicker from '#lib/components/EpisodeDownloadPicker.svelte';
+	import { estimateHlsSize } from '#lib/utils/hls-estimate';
+	import EpisodeDownloadPicker, {
+		type PickableEpisode,
+		type PickableSource
+	} from '#lib/components/EpisodeDownloadPicker.svelte';
 	import { downloadErrorMessage } from '#lib/api/downloads';
 
 	interface AvailableSource {
@@ -63,15 +67,13 @@
 	let loading = $state(false);
 	let failed = $state(false);
 	let measuring = $state(false);
-	let responded = $state(0);
-	let requested = $state(0);
 	let groupedResults = $state<SearchGroup[]>([]);
 	const speedCache = new SvelteMap<string, SpeedTestResult>();
 	let selectedDescription = $state('');
 	/* Douban's abstract endpoint fills the metadata the list APIs omit. */
 	let abstract = $state<DoubanAbstract | null>(null);
-	/* The phone's one disclosure over 导演/主演/简介/短评. */
-	let copyOpen = $state(false);
+	/* Extra sources stay hidden until the viewer asks to switch lines. */
+	let sourcesOpen = $state(false);
 	/* The fuzzy tail of a title search starts folded. */
 	let foldOpen = $state(false);
 
@@ -80,8 +82,7 @@
 	let lastQuery = '';
 	let lastIsMovie = false;
 	let lastTags: string[] = [];
-	let sourceFade = $state({ start: false, end: false });
-	let detailFade = $state({ start: false, end: false });
+	let bodyFade = $state({ start: false, end: false });
 
 	async function getNetworkId(): Promise<string> {
 		try {
@@ -162,12 +163,13 @@
 	);
 	const cast = $derived(abstract?.actors?.length ? abstract.actors : (item?.actors ?? []));
 	const score = $derived(abstract?.rate || item?.rate || item?.score || '');
-	/* Nothing to disclose: the sheet then ends on the list. */
-	const hasCopy = $derived(
-		directors.length > 0 ||
-			cast.length > 0 ||
-			Boolean(selectedDescription) ||
-			Boolean(abstract?.quote)
+	const creditsLine = $derived(
+		[
+			directors.length > 0 ? `导演 ${directors.slice(0, 2).join(' / ')}` : '',
+			cast.length > 0 ? `主演 ${cast.slice(0, 3).join(' / ')}` : ''
+		]
+			.filter(Boolean)
+			.join(' · ')
 	);
 
 	async function loadAbstract(id: string) {
@@ -203,7 +205,7 @@
 
 	$effect(() => {
 		if (open && item) {
-			copyOpen = false;
+			sourcesOpen = false;
 			loadCache();
 			searchSources(item.title);
 			void loadAbstract(item.id);
@@ -216,7 +218,7 @@
 				groupedResults = [];
 				abstract = null;
 				loading = false;
-				copyOpen = false;
+				sourcesOpen = false;
 			}, 240);
 			return () => clearTimeout(timer);
 		}
@@ -250,30 +252,22 @@
 	);
 	/* With no exact-title rows there is nothing to fold them behind. */
 	const foldExpanded = $derived(foldOpen || primaryGroups.length === 0);
-	/* One line of matches in a 44rem pane reads as a broken sheet, so a short
-	   answer gets a short sheet. Both heights are fixed: the panel never animates
-	   its height, which is what used to replay a stale value and flicker. */
-	const sheetRows = $derived(primaryGroups.length + (foldExpanded ? otherGroups.length : 0));
-	const sheetHeight = $derived(
-		sheetRows <= 6
-			? 'h-[min(30rem,calc(var(--app-h)-3rem))]'
-			: 'h-[min(50rem,calc(var(--app-h)-1.5rem))]'
+	const bestGroup = $derived(primaryGroups[0] ?? groupedResults[0] ?? null);
+	const bestSource = $derived(bestGroup?.sources[0] ?? null);
+	const totalLineCount = $derived(
+		groupedResults.reduce((sum, group) => sum + group.sources.length, 0)
 	);
 
 	/* Emphasis is earned: only a list actually ranked by measured speeds may
-	   tint its first row or call it 最快. */
+	   tint its first line or call it 最快. */
 	const speedRanked = $derived(
 		groupedResults.length > 0 &&
 			groupedResults.every((group) => speedCache.has(group.sources[0].result.source_code))
 	);
-	const sourceCount = $derived(
-		new Set(groupedResults.flatMap((group) => group.sources.map((s) => s.result.source_code))).size
-	);
 	const listState = $derived.by(() => {
 		if (loading || groupedResults.length === 0) return '';
-		const count = `${groupedResults.length} 个结果`;
-		if (measuring) return `${count} · 正在测速…`;
-		return speedCache.size > 0 ? `${count} · 按速度排序` : count;
+		if (measuring) return '正在测速…';
+		return speedCache.size > 0 ? '已按速度排序' : '';
 	});
 
 	function cleanDescription(raw: string): string {
@@ -298,7 +292,6 @@
 		groupedResults = [];
 		selectedDescription = '';
 		foldOpen = false;
-		requested = settingsStore.selectedApis.length + settingsStore.customApis.length;
 
 		const isMovieSearch =
 			item?.types?.some((t) => t.includes('电影') || t.includes('film')) ?? false;
@@ -340,71 +333,171 @@
 		}
 	}
 
-	/* One line at a time: the detail request is visible work, and two presses
-	   on the same row would resolve the same playlist twice. */
-	let downloadCode = $state<string | null>(null);
+	/* Detailed download configuration dialog state: opens immediately on click
+	   so the viewer can switch lines within the group and confirm episodes. */
+	let downloadingGroup = $state<string | null>(null);
 	/* Offline copies are a native-only affordance; the browser preview has no
 	   filesystem to write to. */
 	const canDownload = isTauri();
 
-	/* The picker, once a line has answered with more than one episode. */
 	let pickerOpen = $state(false);
-	let pickerEpisodes = $state<{ label: string; existing?: boolean }[]>([]);
-	let pickerTitle = $state('');
-	let pickerSummary = $state('');
+	let pickerLoading = $state(false);
+	let pickerLoadingText = $state('正在解析线路集数…');
+	let pickerError = $state('');
 	let pickerGroup = $state<SearchGroup | null>(null);
+	let pickerSelectedSourceId = $state('');
 	let pickerLine = $state<Episode[]>([]);
+	let pickerEstimatedBytes = $state<number | null>(null);
+	let pickerEstimatingSize = $state(false);
+	let pickerEpisodeCache: Record<string, Episode[]> = {};
+	let pickerGeneration = 0;
+	let pickerSizeGeneration = 0;
 
-	/**
-	 * Offline copy of the line under the pointer. A film has one episode and
-	 * starts at once; a series opens the picker, because the episodes are what
-	 * the viewer actually chooses between.
-	 */
-	async function downloadGroup(group: SearchGroup) {
-		const best = group.sources[0];
-		if (!best || downloadCode) return;
-		downloadCode = best.result.source_code;
+	$effect(() => {
+		const sampleUrl = pickerLine[0]?.url;
+		const gen = ++pickerSizeGeneration;
+		pickerEstimatedBytes = null;
+		pickerEstimatingSize = false;
+		if (!pickerOpen || !sampleUrl) return;
+		pickerEstimatingSize = true;
+		void estimateHlsSize(sampleUrl).then((bytes) => {
+			if (gen !== pickerSizeGeneration) return;
+			pickerEstimatedBytes = bytes;
+			pickerEstimatingSize = false;
+		});
+	});
+
+	function pickerSourceKey(s: ScoredSource): string {
+		return `${s.result.source_code}:${s.result.vod_id}`;
+	}
+
+	const pickerSources = $derived<PickableSource[]>(
+		(pickerGroup?.sources ?? []).map((s) => ({
+			id: pickerSourceKey(s),
+			label: s.result.source_name || s.result.source_code,
+			detail:
+				s.result.vod_remarks ||
+				(s.speedMs != null && s.speedMs < Infinity ? `${Math.round(s.speedMs)}ms` : undefined)
+		}))
+	);
+
+	const pickerSource = $derived(
+		pickerGroup?.sources.find((s) => pickerSourceKey(s) === pickerSelectedSourceId)?.result ??
+			pickerGroup?.sources[0]?.result ??
+			null
+	);
+
+	const pickerEpisodes = $derived<PickableEpisode[]>(
+		pickerLine.map((episode) => ({
+			label: episode.episode,
+			existing: Boolean(
+				pickerGroup &&
+				pickerSource &&
+				downloadsStore.find({
+					title: pickerGroup.name,
+					source: pickerSource.source_code,
+					episode: episode.episode
+				})
+			)
+		}))
+	);
+
+	const pickerSummary = $derived.by(() => {
+		if (!pickerGroup) return '';
+		const parts: string[] = [];
+		if (pickerGroup.year) parts.push(pickerGroup.year);
+		if (pickerSource?.vod_remarks) parts.push(pickerSource.vod_remarks);
+		return parts.join(' · ');
+	});
+
+	async function loadPickerSource(source: ScoredSource, gen: number) {
+		const key = pickerSourceKey(source);
+		pickerSelectedSourceId = key;
+		pickerError = '';
+
+		const cached = pickerEpisodeCache[key];
+		if (cached) {
+			pickerLine = cached;
+			pickerLoading = false;
+			return;
+		}
+
+		pickerLoading = true;
+		pickerLoadingText = `正在解析「${source.result.source_name || source.result.source_code}」…`;
+		pickerLine = [];
 		try {
-			const episodes = await resolveEpisodes(best.result);
-			if (episodes.length === 0) {
-				toast.error('这条线路没有可以直接下载的播放列表');
-				return;
-			}
-			if (episodes.length === 1) {
-				await queueLine(group, episodes, [0]);
-				return;
-			}
-			await downloadsStore.ensureLoaded();
-			pickerGroup = group;
-			pickerLine = episodes;
-			pickerTitle = group.name;
-			pickerSummary = `${best.result.source_name} · 共 ${episodes.length} 集`;
-			pickerEpisodes = episodes.map((episode) => ({
-				label: episode.episode,
-				existing: Boolean(
-					downloadsStore.find({
-						title: group.name,
-						source: best.result.source_code,
-						episode: episode.episode
-					})
-				)
-			}));
-			pickerOpen = true;
+			const eps = await resolveEpisodes(source.result);
+			if (gen !== pickerGeneration || pickerSelectedSourceId !== key) return;
+			pickerEpisodeCache[key] = eps;
+			pickerLine = eps;
 		} catch (cause) {
-			console.error('[Sources] download failed:', cause);
-			toast.error('无法下载这条线路', { description: downloadErrorMessage(cause) });
+			if (gen !== pickerGeneration || pickerSelectedSourceId !== key) return;
+			pickerError = downloadErrorMessage(cause);
 		} finally {
-			downloadCode = null;
+			if (gen === pickerGeneration && pickerSelectedSourceId === key) {
+				pickerLoading = false;
+			}
 		}
 	}
 
-	async function queueLine(group: SearchGroup, episodes: Episode[], indices: number[]) {
-		const best = group.sources[0];
-		if (!best) return;
+	async function downloadGroup(group: SearchGroup) {
+		if (!group.sources[0]) return;
+		const gen = ++pickerGeneration;
+		downloadingGroup = group.id;
+		pickerGroup = group;
+		pickerEpisodeCache = {};
+		pickerLine = [];
+		pickerError = '';
+		pickerLoading = true;
+		pickerLoadingText = '正在解析可下载的线路…';
+		pickerSelectedSourceId = pickerSourceKey(group.sources[0]);
+		pickerOpen = true;
+
+		try {
+			await downloadsStore.ensureLoaded();
+			for (const scored of group.sources) {
+				if (gen !== pickerGeneration || !pickerOpen) return;
+				const key = pickerSourceKey(scored);
+				pickerSelectedSourceId = key;
+				try {
+					const eps = await resolveEpisodes(scored.result);
+					if (gen !== pickerGeneration || !pickerOpen) return;
+					pickerEpisodeCache[key] = eps;
+					if (eps.length > 0) {
+						pickerLine = eps;
+						pickerLoading = false;
+						return;
+					}
+				} catch (cause) {
+					console.warn('[Sources] line could not be resolved:', scored.result.source_code, cause);
+					pickerEpisodeCache[key] = [];
+				}
+			}
+			/* None had HLS playlists; stay on the first line and let the sheet report it. */
+			pickerSelectedSourceId = pickerSourceKey(group.sources[0]);
+			pickerLine = [];
+			pickerLoading = false;
+			pickerError = '这组线路暂时没有可直接下载的播放列表';
+		} catch (cause) {
+			if (gen !== pickerGeneration) return;
+			console.error('[Sources] download failed:', cause);
+			pickerLoading = false;
+			pickerError = downloadErrorMessage(cause);
+		} finally {
+			downloadingGroup = null;
+		}
+	}
+
+	async function queueLine(
+		group: SearchGroup,
+		source: SearchResult,
+		episodes: Episode[],
+		indices: number[]
+	) {
 		const result = await downloadEpisodes({
 			title: group.name,
-			cover: group.cover || best.result.vod_pic,
-			source: best.result,
+			cover: group.cover || source.vod_pic,
+			source,
 			episodes,
 			indices
 		});
@@ -422,8 +515,11 @@
 		});
 	}
 
-	function handlePlay(group: SearchGroup) {
-		const bestSource = group.sources[0];
+	/* A row and its 备用线路 chips are different lines of the same film, so each
+	   chip plays the line it names instead of the best-ranked one again. */
+	function handlePlay(group: SearchGroup, source: ScoredSource | undefined = group.sources[0]) {
+		if (!source) return;
+		const bestSource = source;
 		const availableSources: AvailableSource[] = group.sources.map((s) => ({
 			source_code: s.result.source_code,
 			vod_id: s.result.vod_id,
@@ -476,7 +572,7 @@
 				cover: item.cover_url || item.cover,
 				source: 'douban'
 			});
-			toast.success('已添加到收藏');
+			toast.success('已加入收藏');
 		}
 	}
 
@@ -497,7 +593,7 @@
 
 	function formatSpeed(ms: number | undefined): string {
 		if (ms === undefined) return '';
-		return ms < 1000 ? `${Math.round(ms)} 毫秒` : `${(ms / 1000).toFixed(1)} 秒`;
+		return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
 	}
 </script>
 
@@ -505,479 +601,497 @@
 	bind:this={dialogEl}
 	data-sheet
 	closedby="any"
-	aria-label={item ? `${item.title} 播放源` : '播放源'}
+	aria-label={item ? `${item.title} 详情与线路` : '影片详情'}
 	onclose={handleClose}
-	class="m-auto max-h-[min(50rem,calc(var(--app-h)-1.5rem))] w-[calc(100%-1.5rem)] max-w-[min(56rem,calc(var(--app-w)-3rem))] max-lg:m-0 max-lg:h-[var(--app-h)] max-lg:max-h-none max-lg:w-[var(--app-w)] max-lg:max-w-none"
+	class="m-auto max-h-[min(44rem,calc(var(--app-h)-2rem))] w-[min(40rem,calc(var(--app-w)-2rem))] max-w-none max-sm:m-0 max-sm:h-[var(--app-h)] max-sm:max-h-none max-sm:w-[var(--app-w)]"
 >
 	{#if item}
 		<div
-			class="flex {sheetHeight} flex-col overflow-hidden rounded-[18px] border border-sep/80 bg-elev text-label shadow-float focus-visible:outline-none max-lg:h-full max-lg:max-h-none max-lg:rounded-none max-lg:border-0"
+			class="glass-strong relative flex max-h-[min(44rem,calc(var(--app-h)-2rem))] flex-col overflow-hidden rounded-[20px] text-label focus-visible:outline-none max-sm:h-full max-sm:max-h-none max-sm:rounded-none"
 			style:view-transition-name={navigatingToPlayer ? '' : MORPH.surface}
 			data-panel
 			tabindex="-1"
 		>
-			<header
-				class="flex items-center gap-3 border-b border-sep/60 px-5 py-3 max-lg:pt-[max(0.75rem,var(--safe-top))]"
-			>
-				<div class="min-w-0 flex-1">
-					<p class="truncate text-caption text-label-2">
-						{loading ? '搜索中…' : `${groupedResults.length} 条结果 · ${sourceCount} 个片源`}
-					</p>
-				</div>
-				<button
-					type="button"
-					aria-pressed={isFavorited}
-					aria-label={isFavorited ? '取消收藏' : '添加到收藏'}
-					onclick={handleToggleFavorite}
-					class="tap press grid size-7 place-items-center rounded-full bg-fill text-label-2 transition-colors hover:text-label max-lg:size-9 max-md:hidden"
-				>
-					<Heart class="size-4 {isFavorited ? 'fill-accent text-accent' : ''}" aria-hidden="true" />
-				</button>
-				<button
-					type="button"
-					aria-label="关闭"
-					onclick={() => dialogEl && hideDialog(dialogEl)}
-					class="tap press grid size-7 place-items-center rounded-full bg-fill text-label-2 transition-colors hover:text-label max-lg:size-9 max-md:size-11"
-				>
-					<X class="size-4" aria-hidden="true" />
-				</button>
-			</header>
-
-			<div
-				class="scrollbar-hide flex min-h-0 flex-1 flex-col max-md:block max-md:overflow-y-auto max-md:overscroll-contain md:flex-row"
-			>
-				<!--
-					Phone: the title page compressed to one block, so the 线路 list sits in
-					the first viewport instead of two screens down. The heart moves here
-					from the toolbar, where it stays on tablet and desktop.
-				-->
-				<div class="flex items-start gap-3 border-b border-sep/60 px-5 pt-4 pb-3 md:hidden">
-					<div class="aspect-2/3 w-14 shrink-0 overflow-hidden rounded-[6px] bg-fill-2">
-						{#if item.cover_url || item.cover}
-							<CachedImage
-								src={item.cover_url || item.cover}
-								alt={item.title}
-								class="size-full object-cover"
-								referer="https://movie.douban.com/"
-								lazy={false}
-							/>
-						{:else}
-							<div class="grid size-full place-items-center text-label-4">
-								<FilmSlate class="size-4" aria-hidden="true" />
-							</div>
-						{/if}
-					</div>
-					<div class="min-w-0 flex-1 pt-0.5">
-						<h2 class="text-title-2 text-balance text-label">{item.title}</h2>
-						{#if score}
-							<p class="mt-1 text-caption text-label-2">
-								豆瓣 <span class="tnum font-semibold text-label">{score}</span>
-							</p>
-						{/if}
-						{#if meta}
-							<p class="mt-1 text-caption leading-snug text-label-3">{meta}</p>
-						{/if}
-					</div>
-					<button
-						type="button"
-						aria-pressed={isFavorited}
-						aria-label={isFavorited ? '取消收藏' : '添加到收藏'}
-						onclick={handleToggleFavorite}
-						class="tap press grid size-11 shrink-0 place-items-center rounded-full bg-fill text-label-2 transition-colors hover:text-label"
-					>
-						<Heart
-							class="size-4 {isFavorited ? 'fill-accent text-accent' : ''}"
-							aria-hidden="true"
-						/>
-					</button>
-				</div>
-
-				<!-- Detail column: the poster is the card, the copy sits on its fade. -->
+			<!-- Full-sheet living cinema aurora behind Liquid Glass -->
+			{#if item.cover_url || item.cover}
 				<div
-					class="relative min-w-0 shrink-0 border-sep/60 max-md:hidden md:w-[17rem] md:border-r lg:w-[19rem]"
+					class="sheet-ambient pointer-events-none absolute inset-0 overflow-hidden"
+					aria-hidden="true"
+				>
+					<div class="sheet-aurora-layer">
+						<CachedImage
+							src={item.cover_url || item.cover}
+							alt=""
+							class="sheet-aurora-art size-full object-cover"
+							referer="https://movie.douban.com/"
+							lazy={false}
+						/>
+					</div>
+					<div class="sheet-aurora-veil"></div>
+					<div class="sheet-specular"></div>
+				</div>
+			{/if}
+
+			<!-- Floating close button -->
+			<button
+				type="button"
+				aria-label="关闭"
+				onclick={() => dialogEl && hideDialog(dialogEl)}
+				class="press glass absolute top-3.5 right-3.5 z-20 grid size-8 place-items-center rounded-full text-label-2 transition-colors hover:text-label max-sm:top-[max(0.75rem,var(--safe-top))] pointer-coarse:size-11"
+			>
+				<X size={15} weight="bold" aria-hidden="true" />
+			</button>
+
+			<!-- Single unified scroll container -->
+			<div
+				class="custom-scroll relative z-10 min-h-0 flex-1 overflow-y-auto overscroll-contain"
+				use:scrollEdge={{ onchange: (state) => (bodyFade = state) }}
+			>
+				<!-- Ambient cinema hero header: centered poster stage on mobile, horizontal on sm+ -->
+				<div
+					class="relative px-5 pt-5 pb-5 max-sm:pt-[max(2.25rem,calc(var(--safe-top)+1.5rem))] sm:px-6 sm:pt-6"
 				>
 					<div
-						class="custom-scroll h-full min-h-0 overflow-y-auto overscroll-contain max-md:h-auto max-md:overflow-visible"
-						use:scrollEdge={{ onchange: (state) => (detailFade = state) }}
+						class="relative flex flex-col items-center text-center sm:flex-row sm:items-start sm:gap-5 sm:pr-10 sm:text-left"
 					>
-						<div class="relative">
+						<!-- Poster with soft backlit color halo -->
+						<div class="relative shrink-0">
+							{#if item.cover_url || item.cover}
+								<div
+									class="sheet-ambient pointer-events-none absolute -inset-3 -z-10 overflow-hidden rounded-[24px] opacity-50 blur-2xl saturate-180 dark:opacity-65"
+									aria-hidden="true"
+								>
+									<CachedImage
+										src={item.cover_url || item.cover}
+										alt=""
+										class="size-full object-cover"
+										referer="https://movie.douban.com/"
+										lazy={false}
+									/>
+								</div>
+							{/if}
 							<div
-								class="aspect-2/3 max-h-[62vh] w-full overflow-hidden bg-fill-2 md:max-h-none"
+								class="aspect-2/3 w-40 overflow-hidden rounded-[16px] bg-fill-2 shadow-float outline-1 -outline-offset-1 outline-black/10 sm:w-28 sm:rounded-tile dark:outline-white/10"
 								style:view-transition-name={navigatingToPlayer ? '' : MORPH.poster}
 							>
-								<CachedImage
-									src={item.cover_url || item.cover}
-									alt={item.title}
-									class="size-full object-cover"
-									referer="https://movie.douban.com/"
-									lazy={false}
-								/>
-							</div>
-							<span class="poster-scrim" aria-hidden="true"></span>
-							<span class="poster-blur" aria-hidden="true"></span>
-
-							<div class="absolute inset-x-0 bottom-0 z-1 px-5 pb-4">
-								{#if score}
-									<p class="text-caption font-semibold text-white/80">
-										豆瓣 <span class="tnum text-white">{score}</span>
-									</p>
-								{/if}
-								<h2
-									class="mt-1 text-[1.5rem] leading-[1.1] font-bold tracking-[-0.02em] text-balance text-white"
-								>
-									{item.title}
-								</h2>
-								{#if meta}
-									<p class="mt-1.5 text-caption leading-snug text-white/75">{meta}</p>
-								{/if}
-							</div>
-						</div>
-
-						<div class="px-5 py-5">
-							{@render longformCopy()}
-						</div>
-					</div>
-
-					<!-- Same scroll edge as the line list: the copy dissolves instead of cutting. -->
-					<div
-						class="edge-fade edge-fade-t top-0"
-						style="--edge-color: var(--bg-elev)"
-						data-visible={detailFade.start}
-						aria-hidden="true"
-					></div>
-					<div
-						class="edge-fade edge-fade-b bottom-0"
-						style="--edge-color: var(--bg-elev)"
-						data-visible={detailFade.end}
-						aria-hidden="true"
-					></div>
-				</div>
-
-				<!-- Source column -->
-				<div class="relative flex min-h-0 min-w-0 flex-1 flex-col max-md:block max-md:flex-none">
-					<div class="flex items-center justify-between px-5 pt-4 pb-2">
-						<h3 class="text-footnote font-semibold text-label-2">线路</h3>
-						<span class="text-caption text-label-3">{listState}</span>
-					</div>
-
-					<!-- The scroll fade belongs to this viewport, not the scrolling content,
-					     so it never lands over the 线路 heading or travels with the list. -->
-					<div class="relative min-h-0 min-w-0 flex-1 max-md:min-h-0">
-						<div
-							class="custom-scroll scrollbar-hide h-full min-h-0 overflow-y-auto overscroll-contain px-3 pb-2 max-md:h-auto max-md:overflow-visible md:pb-[max(1rem,var(--safe-bottom))]"
-							use:scrollEdge={{ onchange: (state) => (sourceFade = state) }}
-						>
-							{#if loading}
-								<ul class="space-y-1.5" aria-busy="true">
-									{#each ['a', 'b', 'c', 'd'] as key (key)}
-										<li class="flex items-center gap-3 rounded-tile p-2.5">
-											<div class="skeleton aspect-2/3 w-10 rounded-[6px]"></div>
-											<div class="flex-1 space-y-2">
-												<div class="skeleton h-3 w-1/2 rounded-full"></div>
-												<div class="skeleton h-3 w-1/3 rounded-full"></div>
-											</div>
-											<div class="skeleton h-8 w-16 rounded-full"></div>
-										</li>
-									{/each}
-								</ul>
-							{:else if groupedResults.length === 0}
-								<div class="flex flex-col items-center justify-center px-6 py-16 text-center">
-									<div
-										class="mb-3 grid size-12 place-items-center rounded-full bg-fill-2 text-label-2"
-									>
-										{#if failed}
-											<WarningCircle class="size-5" aria-hidden="true" />
-										{:else}
-											<FilmSlate class="size-5" aria-hidden="true" />
-										{/if}
+								{#if item.cover_url || item.cover}
+									<CachedImage
+										src={item.cover_url || item.cover}
+										alt={item.title}
+										class="size-full object-cover"
+										referer="https://movie.douban.com/"
+										lazy={false}
+									/>
+								{:else}
+									<div class="grid size-full place-items-center text-label-4">
+										<FilmSlate class="size-7" aria-hidden="true" />
 									</div>
-									<p class="text-subhead font-medium text-label">
-										{failed ? '片源查询失败' : '没有找到线路'}
-									</p>
-									<p class="mt-1 max-w-xs text-caption text-label-2">
-										{failed
-											? '网络请求没有完成。检查连接后重试，片源服务偶尔会超时。'
-											: responded < requested
-												? `只有 ${responded}/${requested} 个片源响应，其余的没有返回数据。可以再试一次。`
-												: '这个条目暂时没有可播放的线路，试试在搜索页手动搜索。'}
-									</p>
-									{#if failed && item}
+								{/if}
+							</div>
+						</div>
+
+						<div class="mt-4 w-full min-w-0 flex-1 sm:mt-0 sm:pt-0.5">
+							<div class="flex flex-wrap items-center justify-center gap-2 sm:justify-start">
+								{#if score}
+									<span
+										class="tnum inline-flex items-center rounded-full bg-accent-soft px-2.5 py-0.5 text-footnote font-semibold text-accent-text"
+									>
+										豆瓣 {score}
+									</span>
+								{/if}
+								{#if meta}
+									<span class="text-footnote text-label-2">{meta}</span>
+								{/if}
+							</div>
+
+							<h2 class="mt-2 text-title-1 text-balance text-label sm:mt-1.5 sm:text-title-2">
+								{item.title}
+							</h2>
+
+							{#if creditsLine}
+								<p title={creditsLine} class="mt-1.5 line-clamp-2 text-footnote text-label-2">
+									{creditsLine}
+								</p>
+							{/if}
+
+							<!-- Primary action row: full-width hero Play CTA on mobile, inline on sm+ -->
+							<div
+								class="mt-5 flex flex-col gap-2.5 sm:mt-4 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2"
+							>
+								<button
+									type="button"
+									disabled={loading || !bestGroup}
+									onclick={() => bestGroup && handlePlay(bestGroup)}
+									class="press inline-flex h-12 w-full items-center justify-center gap-2 rounded-full bg-accent px-5 text-headline font-semibold text-accent-label shadow-[inset_0_1px_0_rgba(255,255,255,0.38),0_8px_22px_-8px_rgba(0,0,0,0.45)] transition-[filter,opacity] hover:brightness-105 disabled:opacity-45 sm:h-9 sm:w-auto sm:gap-1.5 sm:px-4.5 sm:text-body"
+								>
+									{#if loading}
+										<span
+											data-spinner
+											class="size-4 animate-spin rounded-full border-2 border-accent-label/30 border-t-accent-label sm:size-3.5"
+											aria-hidden="true"
+										></span>
+										<span>正在查找线路…</span>
+									{:else}
+										<Play size={15} weight="fill" class="sm:size-3.5" aria-hidden="true" />
+										<span>立即播放</span>
+									{/if}
+								</button>
+
+								<div class="flex items-center gap-2 sm:contents">
+									<button
+										type="button"
+										aria-pressed={isFavorited}
+										onclick={handleToggleFavorite}
+										class="press glass inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-full px-3.5 text-subhead font-medium text-label transition-colors hover:bg-fill-2 sm:h-9 sm:flex-none"
+									>
+										<Heart
+											size={15}
+											weight={isFavorited ? 'fill' : 'regular'}
+											class={isFavorited ? 'text-accent-text' : 'text-label-2'}
+											aria-hidden="true"
+										/>
+										<span>{isFavorited ? '已收藏' : '收藏'}</span>
+									</button>
+
+									{#if canDownload && bestGroup}
 										<button
 											type="button"
-											onclick={() => searchSources(item!.title)}
-											class="press mt-4 inline-flex h-8 items-center rounded-[8px] bg-fill px-3 text-[12px] font-medium text-label hover:bg-fill-2"
+											onclick={() => void downloadGroup(bestGroup)}
+											disabled={downloadingGroup !== null}
+											aria-label={`下载 ${bestGroup.name}`}
+											title="下载"
+											class="press glass inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-full px-3.5 text-subhead font-medium text-label-2 transition-colors hover:text-label disabled:opacity-40 sm:grid sm:size-9 sm:flex-none sm:place-items-center sm:px-0"
 										>
-											重试
+											{#if downloadingGroup === bestGroup.id}
+												<span
+													data-spinner
+													class="size-3.5 animate-spin rounded-full border-[1.5px] border-label-4 border-t-label-2"
+													aria-hidden="true"
+												></span>
+											{:else}
+												<DownloadSimple size={15} aria-hidden="true" />
+												<span class="sm:hidden">下载</span>
+											{/if}
 										</button>
 									{/if}
 								</div>
-							{:else}
-								<ul class="space-y-1.5">
-									{#each primaryGroups as group, index (group.id)}
-										{@render sourceRow(group, index === 0 && speedRanked)}
-									{/each}
-
-									<!-- The fuzzy tail: real results, but never mixed into the film's own rows. -->
-									{#if otherGroups.length > 0}
-										<li class="pt-1">
-											<button
-												type="button"
-												aria-expanded={foldExpanded}
-												onclick={() => (foldOpen = !foldOpen)}
-												class="press flex w-full items-center gap-2 rounded-tile px-2.5 py-2 text-left text-footnote text-label-2 transition-colors hover:bg-fill/60 hover:text-label max-md:min-h-11"
-											>
-												<span class="font-medium">其他相似结果</span>
-												<span class="tnum text-label-3">{otherGroups.length}</span>
-												<CaretDown
-													size={10}
-													weight="bold"
-													class="ml-auto shrink-0 text-label-3 transition-[rotate] duration-(--dur-2) ease-(--ease-standard) {foldExpanded
-														? 'rotate-180'
-														: ''}"
-													aria-hidden="true"
-												/>
-											</button>
-											{#if foldExpanded}
-												<ul class="mt-1.5 space-y-1.5" transition:slide={disclosure()}>
-													{#each otherGroups as group (group.id)}
-														{@render sourceRow(group, false)}
-													{/each}
-												</ul>
-											{/if}
-										</li>
-									{/if}
-								</ul>
-							{/if}
+							</div>
 						</div>
-
-						<div
-							class="edge-fade edge-fade-t top-0 max-md:hidden"
-							style="--edge-color: var(--bg-elev)"
-							data-visible={!loading && sourceFade.start}
-							aria-hidden="true"
-						></div>
-						<div
-							class="edge-fade edge-fade-b bottom-0 max-md:hidden"
-							style="--edge-color: var(--bg-elev)"
-							data-visible={!loading && sourceFade.end}
-							aria-hidden="true"
-						></div>
 					</div>
 				</div>
 
-				<!-- Phone: the long-form copy follows the list, closed by default. -->
-				<div class="px-2 pb-[max(1rem,var(--safe-bottom))] md:hidden">
-					{#if hasCopy}
-						<div class="mt-1 border-t border-sep/60 pt-1">
-							<button
-								type="button"
-								aria-expanded={copyOpen}
-								onclick={() => (copyOpen = !copyOpen)}
-								class="press flex min-h-11 w-full items-center gap-2 rounded-tile px-3 text-left text-footnote font-medium text-label-2 transition-colors hover:bg-fill/60 hover:text-label"
-							>
-								<span>{copyOpen ? '收起简介' : '展开简介'}</span>
-								<CaretDown
-									size={10}
-									weight="bold"
-									class="ml-auto shrink-0 text-label-3 transition-[rotate] duration-(--dur-2) ease-(--ease-standard) {copyOpen
-										? 'rotate-180'
-										: ''}"
+				<!-- Content body: Synopsis first, extra sources tucked behind a quiet disclosure -->
+				<div class="space-y-4 px-5 pb-[max(1.5rem,var(--safe-bottom))] sm:px-6">
+					{#if selectedDescription || abstract?.quote}
+						<section class="space-y-3 border-t border-sep/60 pt-4">
+							{#if selectedDescription}
+								<ExpandableText text={selectedDescription} />
+							{/if}
+							{#if abstract?.quote}
+								<blockquote
+									class="rounded-tile bg-fill/70 px-3.5 py-2.5 text-footnote leading-relaxed text-label-2"
+								>
+									“{abstract.quote.content}”
+									{#if abstract.quote.author}
+										<footer class="mt-1 text-caption text-label-3">
+											— {abstract.quote.author}
+										</footer>
+									{/if}
+								</blockquote>
+							{/if}
+						</section>
+					{/if}
+
+					<!-- Quiet line-status bar & on-demand source switcher -->
+					<section class="border-t border-sep/60 pt-3.5">
+						{#if loading}
+							<div class="flex items-center gap-2 py-1 text-footnote text-label-3" aria-busy="true">
+								<span
+									data-spinner
+									class="size-3 animate-spin rounded-full border-[1.5px] border-label-4 border-t-label-2"
 									aria-hidden="true"
-								/>
-							</button>
-							{#if copyOpen}
-								<div class="px-3 pt-2 pb-3" transition:slide={disclosure()}>
-									{@render longformCopy()}
+								></span>
+								<span>正在自动匹配最快线路…</span>
+							</div>
+						{:else if groupedResults.length === 0}
+							<div
+								class="flex items-center justify-between gap-3 rounded-tile bg-fill/50 px-3.5 py-3"
+							>
+								<div class="flex min-w-0 items-center gap-2.5">
+									<span
+										class="grid size-8 shrink-0 place-items-center rounded-full bg-fill-2 text-label-2"
+									>
+										{#if failed}
+											<WarningCircle size={16} aria-hidden="true" />
+										{:else}
+											<FilmSlate size={16} aria-hidden="true" />
+										{/if}
+									</span>
+									<div class="min-w-0">
+										<p class="text-subhead font-medium text-label">
+											{failed ? '片源查询失败' : '暂无可用线路'}
+										</p>
+										<p class="truncate text-footnote text-label-3">
+											{failed ? '检查网络连接后重试' : '可以重试或在搜索页手动查找'}
+										</p>
+									</div>
+								</div>
+								<button
+									type="button"
+									onclick={() => searchSources(item!.title)}
+									class="press shrink-0 rounded-full bg-fill-2 px-3.5 py-1.5 text-footnote font-medium text-label hover:bg-fill-3 pointer-coarse:min-h-10"
+								>
+									重试
+								</button>
+							</div>
+						{:else}
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<div class="flex min-w-0 items-center gap-2 text-footnote text-label-2">
+									{#if bestSource}
+										<span
+											class="size-2 shrink-0 rounded-full {signalTone(
+												signalStrength(bestSource.speedMs),
+												bestSource.speedMs
+											)}"
+											aria-hidden="true"
+										></span>
+										<span class="truncate">
+											{speedRanked ? '已选最快线路' : '默认线路'} · {bestSource.result.source_name}
+										</span>
+										{#if bestSource.speedMs !== undefined}
+											<span class="tnum shrink-0 text-label-3">
+												{formatSpeed(bestSource.speedMs)}
+											</span>
+										{:else if measuring}
+											<span class="shrink-0 text-label-3">测速中…</span>
+										{/if}
+									{/if}
+								</div>
+
+								{#if totalLineCount > 1 || groupedResults.length > 1}
+									<button
+										type="button"
+										aria-expanded={sourcesOpen}
+										onclick={() => (sourcesOpen = !sourcesOpen)}
+										class="press inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-fill px-3 text-footnote font-medium text-label-2 transition-colors hover:bg-fill-2 hover:text-label pointer-coarse:h-10"
+									>
+										<span>{sourcesOpen ? '收起线路' : `切换线路 (${totalLineCount})`}</span>
+										<CaretDown
+											size={10}
+											weight="bold"
+											class="transition-[rotate] duration-(--dur-2) ease-(--ease-standard) {sourcesOpen
+												? 'rotate-180'
+												: ''}"
+											aria-hidden="true"
+										/>
+									</button>
+								{/if}
+							</div>
+
+							{#if sourcesOpen}
+								<div class="mt-3" transition:slide={disclosure()}>
+									{#if listState}
+										<p class="mb-2 text-caption text-label-3">{listState}</p>
+									{/if}
+									<ul class="space-y-2.5">
+										{#each primaryGroups as group, index (group.id)}
+											{@render sourceGroupCard(group, index === 0 && speedRanked)}
+										{/each}
+
+										{#if otherGroups.length > 0}
+											<li class="pt-0.5">
+												<button
+													type="button"
+													aria-expanded={foldExpanded}
+													onclick={() => (foldOpen = !foldOpen)}
+													class="press flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-footnote font-medium text-label-2 transition-colors hover:bg-fill/60 hover:text-label pointer-coarse:min-h-11"
+												>
+													<span>其他相似结果</span>
+													<span class="tnum text-label-3">{otherGroups.length}</span>
+													<CaretDown
+														size={11}
+														weight="bold"
+														class="ml-auto shrink-0 text-label-3 transition-[rotate] duration-(--dur-2) ease-(--ease-standard) {foldExpanded
+															? 'rotate-180'
+															: ''}"
+														aria-hidden="true"
+													/>
+												</button>
+												{#if foldExpanded}
+													<ul class="mt-2 space-y-2.5" transition:slide={disclosure()}>
+														{#each otherGroups as group (group.id)}
+															{@render sourceGroupCard(group, false)}
+														{/each}
+													</ul>
+												{/if}
+											</li>
+										{/if}
+									</ul>
 								</div>
 							{/if}
-						</div>
-					{/if}
+						{/if}
+					</section>
 				</div>
 			</div>
+
+			<div
+				class="edge-fade edge-fade-t top-0"
+				style="--edge-color: var(--bg-elev)"
+				data-visible={bodyFade.start}
+				aria-hidden="true"
+			></div>
+			<div
+				class="edge-fade edge-fade-b bottom-0"
+				style="--edge-color: var(--bg-elev)"
+				data-visible={bodyFade.end}
+				aria-hidden="true"
+			></div>
 		</div>
 	{/if}
 </dialog>
 
 <EpisodeDownloadPicker
 	bind:open={pickerOpen}
-	title={pickerTitle}
+	title={pickerGroup?.name || item?.title || '未命名影片'}
+	cover={pickerGroup?.cover || pickerSource?.vod_pic || item?.cover || ''}
 	summary={pickerSummary}
+	sources={pickerSources}
+	selectedSourceId={pickerSelectedSourceId}
+	onSourceChange={(id) => {
+		const target = pickerGroup?.sources.find((s) => pickerSourceKey(s) === id);
+		if (target) void loadPickerSource(target, ++pickerGeneration);
+	}}
 	episodes={pickerEpisodes}
+	loading={pickerLoading}
+	loadingText={pickerLoadingText}
+	error={pickerError}
+	estimatedEpisodeBytes={pickerEstimatedBytes}
+	estimatingSize={pickerEstimatingSize}
 	onconfirm={async (indices) => {
-		if (pickerGroup) await queueLine(pickerGroup, pickerLine, indices);
+		if (pickerGroup && pickerSource) {
+			await queueLine(pickerGroup, pickerSource, pickerLine, indices);
+		}
 	}}
 />
 
-<!--
-	The long-form copy, shared by the desktop pane and the phone disclosure, so the
-	two layouts cannot drift.
--->
-{#snippet longformCopy()}
-	{#if directors.length > 0}
-		<p class="line-clamp-2 text-caption text-label-2">导演 {directors.join(' / ')}</p>
-	{/if}
-	{#if cast.length > 0}
-		<p class="mt-1 line-clamp-2 text-caption text-label-2">主演 {cast.slice(0, 3).join(' / ')}</p>
-	{/if}
-
-	{#if selectedDescription}
-		<section class="mt-4">
-			<h3 class="mb-1.5 text-caption font-medium text-label-3">简介</h3>
-			<ExpandableText text={selectedDescription} />
-		</section>
-	{/if}
-
-	{#if abstract?.quote}
-		<section class="mt-4">
-			<h3 class="mb-1.5 text-caption font-medium text-label-3">豆瓣短评</h3>
-			<blockquote class="rounded-tile bg-fill/60 p-3 text-caption leading-relaxed text-label-2">
-				{abstract.quote.content}
-				{#if abstract.quote.author}
-					<footer class="mt-1 text-caption-2 text-label-3">— {abstract.quote.author}</footer>
+{#snippet sourceGroupCard(group: SearchGroup, emphasized: boolean)}
+	<li class="rounded-tile border border-sep/70 bg-fill/45 p-3">
+		<div class="mb-2 flex items-center justify-between gap-2">
+			<div class="flex min-w-0 items-baseline gap-2">
+				<p title={group.name} class="truncate text-subhead font-semibold text-label">
+					{group.name}
+				</p>
+				{#if group.year}
+					<span class="tnum shrink-0 text-caption text-label-3">{group.year}</span>
 				{/if}
-			</blockquote>
-		</section>
-	{/if}
-{/snippet}
-
-<!-- One row, shared by the film's own results and the folded tail, so they cannot drift. -->
-{#snippet sourceRow(group: SearchGroup, emphasized: boolean)}
-	{@const best = group.sources[0]}
-	{@const level = signalStrength(best.speedMs)}
-	<li>
-		<div
-			class="group relative rounded-tile transition-colors hover:bg-fill/60 {emphasized
-				? 'bg-fill/70'
-				: ''}"
-		>
-			<div class="flex items-center">
+			</div>
+			{#if canDownload}
 				<button
 					type="button"
-					onclick={() => handlePlay(group)}
-					class="flex min-w-0 flex-1 items-center gap-3 p-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent"
-					aria-label={`用 ${best.result.source_name} 播放 ${group.name}`}
+					onclick={() => void downloadGroup(group)}
+					disabled={downloadingGroup !== null}
+					aria-label={`下载 ${group.name}`}
+					title="下载"
+					class="press grid size-7 shrink-0 place-items-center rounded-full text-label-3 transition-colors hover:bg-fill-2 hover:text-label disabled:opacity-40 pointer-coarse:size-10"
 				>
-					<div class="aspect-2/3 w-10 shrink-0 overflow-hidden rounded-[6px] bg-fill-2">
-						{#if group.cover || best.result.vod_pic}
-							<CachedImage
-								src={group.cover || best.result.vod_pic}
-								alt=""
-								class="size-full object-cover"
-								referer="https://movie.douban.com/"
-							/>
-						{:else}
-							<div class="grid size-full place-items-center text-label-4">
-								<FilmSlate class="size-4" aria-hidden="true" />
-							</div>
-						{/if}
-					</div>
-
-					<div class="min-w-0 flex-1">
-						<p class="truncate text-subhead font-medium text-label">
-							{group.name}
-						</p>
-						<div class="mt-0.5 flex min-w-0 items-center gap-2 text-[10px] text-label-3">
-							{#if group.year}
-								<span class="tnum shrink-0">{group.year}</span>
-							{/if}
-							{#if emphasized}
-								<span
-									class="shrink-0 rounded-[3px] bg-accent-soft px-1 text-[10px] font-semibold text-accent-text"
-								>
-									最快
-								</span>
-							{/if}
-							<span class="truncate">{best.result.source_name}</span>
-							<span class="shrink-0" aria-hidden="true">·</span>
-							<span class="tnum shrink-0 whitespace-nowrap">
-								{group.sources.length} 条线路
-							</span>
-						</div>
-					</div>
-				</button>
-
-				<!--
-				The transport lives outside the row's link-like button: a download is a
-				second action on the same line, not a nested button, and on touch both
-				need their own 44px target.
-			-->
-				<div class="flex shrink-0 items-center gap-2 pr-2.5 sm:gap-3">
-					<div class="hidden items-end gap-[2px] sm:flex" aria-hidden="true">
-						{#each [1, 2, 3, 4] as bar (bar)}
-							<span
-								class="w-[3px] rounded-full {bar <= level
-									? signalTone(level, best.speedMs)
-									: 'bg-label-4'} {bar === 1
-									? 'h-1'
-									: bar === 2
-										? 'h-2'
-										: bar === 3
-											? 'h-3'
-											: 'h-4'}"
-							></span>
-						{/each}
-					</div>
-					<!-- Width stays reserved so unmeasured rows do not jitter the column. -->
-					<span class="tnum hidden w-14 text-right text-caption text-label-2 sm:block">
-						{formatSpeed(best.speedMs)}
-					</span>
-					{#if canDownload}
-						<button
-							type="button"
-							onclick={() => void downloadGroup(group)}
-							disabled={downloadCode !== null}
-							aria-label={`下载 ${group.name} · ${best.result.source_name}`}
-							title="下载这条线路"
-							class="press tap grid size-8 place-items-center rounded-full text-label-3 transition-colors hover:bg-fill-2 hover:text-label disabled:opacity-40 max-md:size-11"
-						>
-							{#if downloadCode === best.result.source_code}
-								<span
-									class="size-3.5 animate-spin rounded-full border-[1.5px] border-label-4 border-t-label-2"
-									aria-hidden="true"
-								></span>
-							{:else}
-								<DownloadSimple class="size-4" aria-hidden="true" />
-							{/if}
-						</button>
+					{#if downloadingGroup === group.id}
+						<span
+							data-spinner
+							class="size-3 animate-spin rounded-full border-[1.5px] border-label-4 border-t-label-2"
+							aria-hidden="true"
+						></span>
+					{:else}
+						<DownloadSimple size={14} aria-hidden="true" />
 					{/if}
-					<button
-						type="button"
-						onclick={() => handlePlay(group)}
-						class="press grid size-8 place-items-center rounded-full bg-label text-bg transition-opacity max-md:size-11"
-						aria-hidden="true"
-						tabindex="-1"
-					>
-						<Play class="size-3.5 fill-current" aria-hidden="true" />
-					</button>
-				</div>
-			</div>
-
-			{#if group.sources.length > 1}
-				<div class="flex flex-wrap gap-1 px-3 pb-2.5 pl-[4.4rem]">
-					{#each group.sources.slice(1) as scored (scored.result.source_code + '-' + scored.result.vod_id)}
-						<button
-							type="button"
-							onclick={() => handlePlay(group)}
-							class="press inline-flex max-w-full items-center gap-1.5 rounded-full bg-fill px-2.5 py-1 text-caption-2 text-label-2 transition-colors hover:text-label"
-							aria-label={`备用线路 ${scored.result.source_name}`}
-						>
-							<span
-								class="size-1.5 shrink-0 rounded-full {signalTone(
-									signalStrength(scored.speedMs),
-									scored.speedMs
-								)}"
-								aria-hidden="true"
-							></span>
-							<span class="truncate">{scored.result.source_name}</span>
-							{#if scored.speedMs !== undefined}
-								<span class="tnum shrink-0 text-label-3">
-									{formatSpeed(scored.speedMs)}
-								</span>
-							{/if}
-						</button>
-					{/each}
-				</div>
+				</button>
 			{/if}
+		</div>
+
+		<div class="flex flex-wrap gap-1.5">
+			{#each group.sources as scored, idx (scored.result.source_code + '-' + scored.result.vod_id)}
+				{@const fastest = emphasized && idx === 0}
+				{@const level = signalStrength(scored.speedMs)}
+				<button
+					type="button"
+					onclick={() => handlePlay(group, scored)}
+					aria-label={`用 ${scored.result.source_name} 播放 ${group.name}`}
+					class="press inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full px-3 py-1 text-footnote font-medium transition-colors pointer-coarse:min-h-11 {fastest
+						? 'bg-accent-soft text-accent-text hover:brightness-105'
+						: 'bg-fill text-label-2 hover:bg-fill-2 hover:text-label'}"
+				>
+					<span
+						class="size-1.5 shrink-0 rounded-full {signalTone(level, scored.speedMs)}"
+						aria-hidden="true"
+					></span>
+					<span class="truncate">{scored.result.source_name}</span>
+					{#if fastest}
+						<span class="shrink-0 text-caption-2 font-semibold">最快</span>
+					{/if}
+					{#if scored.speedMs !== undefined}
+						<span class="tnum shrink-0 text-caption opacity-70">
+							{formatSpeed(scored.speedMs)}
+						</span>
+					{/if}
+				</button>
+			{/each}
 		</div>
 	</li>
 {/snippet}
+
+<style>
+	.sheet-aurora-layer {
+		position: absolute;
+		inset: -20%;
+	}
+
+	:global(.sheet-aurora-art) {
+		filter: blur(68px) saturate(220%) contrast(1.12);
+		opacity: 0.24;
+		transform: scale(1.25);
+	}
+
+	:global(.dark) :global(.sheet-aurora-art) {
+		opacity: 0.34;
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		:global(.sheet-aurora-art) {
+			animation: sheet-aurora-drift 24s ease-in-out infinite alternate;
+		}
+
+		@keyframes sheet-aurora-drift {
+			from {
+				transform: scale(1.22) translate3d(-2%, -1.5%, 0) rotate(-1.5deg);
+			}
+			to {
+				transform: scale(1.34) translate3d(2.5%, 2%, 0) rotate(1.5deg);
+			}
+		}
+	}
+
+	.sheet-aurora-veil {
+		position: absolute;
+		inset: 0;
+		background: linear-gradient(
+			165deg,
+			color-mix(in srgb, var(--glass-strong) 42%, transparent) 0%,
+			color-mix(in srgb, var(--glass-strong) 78%, transparent) 44%,
+			color-mix(in srgb, var(--glass-strong) 94%, transparent) 100%
+		);
+	}
+
+	.sheet-specular {
+		position: absolute;
+		inset: 0;
+		background: radial-gradient(80% 42% at 50% 0%, var(--glass-highlight), transparent 70%);
+		opacity: 0.32;
+	}
+
+	:global(.dark) .sheet-specular {
+		opacity: 0.16;
+	}
+
+	:global([data-perf='low']) .sheet-ambient {
+		display: none;
+	}
+</style>

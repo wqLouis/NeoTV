@@ -5,6 +5,8 @@
  * support `transition-behavior: allow-discrete` for top-layer elements, so a
  * CSS-only exit snaps there. This runs the exit first, then closes.
  */
+import { raiseToastLayer } from './toast-layer';
+
 const ENTER = 'cubic-bezier(0.16, 1, 0.3, 1)';
 /* Apple's sheet curve: still quick off the mark, but it keeps a real tail
    instead of covering 90% of the distance in the first tenth of the time. */
@@ -122,6 +124,9 @@ export function showDialog(dialog: HTMLDialogElement) {
 	if (dialog.open) return;
 	const scrim = ensureScrim(dialog);
 	dialog.showModal();
+	/* `showModal()` hides every open popover, and the toaster host is one — so
+	   the toast layer is re-shown here, above the dialog it just opened under. */
+	raiseToastLayer();
 	const reduced = prefersReducedMotion();
 	/*
 	 * A dialog's first open builds the scrim here, in the same task as

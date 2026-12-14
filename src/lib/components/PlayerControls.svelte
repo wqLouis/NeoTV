@@ -19,6 +19,7 @@
 	import { formatDuration } from '#lib/utils/format';
 	import PlayerSlider from './PlayerSlider.svelte';
 	import { MORPH } from '#lib/utils/morph';
+	import { formatBytes } from '#lib/utils/format';
 
 	interface CacheStats {
 		count: number;
@@ -40,6 +41,9 @@
 		volume: number;
 		fullscreen: boolean;
 		ready?: boolean;
+		/** The line failed: the chrome still belongs on screen (线路, retry, 返回),
+		 *  but the paused curtain would put a title card over the failure message. */
+		errored?: boolean;
 		showControls: boolean;
 		showFullscreenButton: boolean;
 		showSettings?: boolean;
@@ -78,6 +82,7 @@
 		volume,
 		fullscreen,
 		ready = true,
+		errored = false,
 		showControls,
 		showFullscreenButton,
 		showSettings = false,
@@ -114,13 +119,13 @@
 	const paused = $derived(!playing);
 	const hasEpisodes = $derived(episodeCount > 0);
 	const metaLine = $derived([sourceName, episodeLabel].filter(Boolean).join(' · '));
-	const hudVisible = $derived(showControls && ready && !showSettings);
+	const hudVisible = $derived(showControls && (ready || errored) && !showSettings);
 	/*
 	 * The two overlays are never swapped: both stay mounted and cross-fade, so
 	 * pausing is a dissolve, not a repaint. The compact chrome steps outwards
 	 * while the curtain rises, which reads as one continuous move.
 	 */
-	const curtainShown = $derived(paused && ready);
+	const curtainShown = $derived(paused && ready && !errored);
 
 	/*
 	 * The play button and the scrubber are not two controls that cross-fade, they
@@ -192,12 +197,6 @@
 	const surfaceButton =
 		'tap press pointer-events-auto grid size-7 place-items-center rounded-full text-white/70 transition-colors hover:bg-white/12 hover:text-white';
 
-	function formatBytes(bytes: number): string {
-		if (bytes < 1024) return `${bytes} B`;
-		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-		if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-		return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
-	}
 	/*
 	 * Names for the pause transition. Only the layer that is on screen carries
 	 * them: two elements may never hold one name at once, and the swap happens
@@ -615,7 +614,12 @@
 		>
 			<div class="mb-2 flex items-center justify-between">
 				<span class="text-[12.5px] font-semibold text-white">预加载</span>
-				<button class={surfaceButton} aria-label="关闭调试信息" onclick={onToggleDebug}>
+				<button
+					type="button"
+					class={surfaceButton}
+					aria-label="关闭调试信息"
+					onclick={onToggleDebug}
+				>
 					<X size={12} weight="bold" aria-hidden="true" />
 				</button>
 			</div>
@@ -636,25 +640,29 @@
 
 			<div class="mb-2 flex gap-1.5">
 				<button
-					class="press h-7 flex-1 rounded-full bg-white/10 text-[11.5px] font-medium text-white/85 hover:bg-white/16 hover:text-white"
+					type="button"
+					class="press h-7 flex-1 rounded-full bg-white/10 text-footnote font-medium text-white/85 hover:bg-white/16 hover:text-white"
 					onclick={onUpdateCacheStats}
 				>
 					刷新
 				</button>
 				<button
-					class="press h-7 flex-1 rounded-full bg-white/10 text-[11.5px] font-medium text-white/85 hover:bg-white/16 hover:text-white"
+					type="button"
+					class="press h-7 flex-1 rounded-full bg-white/10 text-footnote font-medium text-white/85 hover:bg-white/16 hover:text-white"
 					onclick={onStopPreloader}
 				>
 					停止
 				</button>
 			</div>
 
-			<div class="mb-2 flex flex-wrap gap-1.5">
+			<div class="mb-2 flex flex-wrap gap-1.5" role="group" aria-label="预加载线程数">
 				{#each [4, 6, 8, 12] as count (count)}
 					<button
-						class="press h-7 flex-1 rounded-full text-[11.5px] font-medium {workerCount === count
+						type="button"
+						aria-pressed={workerCount === count}
+						class="press h-7 flex-1 rounded-full text-footnote font-medium {workerCount === count
 							? 'bg-accent text-accent-label'
-							: 'bg-white/10 text-white/70 hover:bg-white/16 hover:text-white'}"
+							: 'bg-white/10 text-white/75 hover:bg-white/16 hover:text-white'}"
 						onclick={() => onSetWorkerCount?.(count)}
 					>
 						{count}
@@ -669,12 +677,12 @@
 					{#each logs.slice(-20) as log (log.timestamp + log.message)}
 						<div
 							class={log.type === 'error'
-								? 'text-bad'
+								? 'text-bad-text'
 								: log.type === 'warn'
 									? 'text-warn'
-									: 'text-white/70'}
+									: 'text-white/80'}
 						>
-							<span class="text-white/35">
+							<span class="text-white/60">
 								{new Date(log.timestamp).toLocaleTimeString('zh-CN', {
 									hour12: false
 								})}
@@ -684,7 +692,7 @@
 					{/each}
 				</div>
 			{:else}
-				<p class="rounded-[10px] bg-black/30 p-2 text-[11px] text-white/50">暂无日志</p>
+				<p class="rounded-[10px] bg-black/30 p-2 text-footnote text-white/65">暂无日志</p>
 			{/if}
 		</div>
 	{/if}
@@ -762,6 +770,15 @@
 	.chrome-top,
 	.chrome-bottom {
 		transition: translate 320ms var(--ease-standard);
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.curtain-copy,
+		.chrome-top,
+		.chrome-bottom {
+			translate: none;
+			transition: opacity 150ms ease-out;
+		}
 	}
 
 	/*

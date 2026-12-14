@@ -115,6 +115,53 @@ pub async fn fetch_bytes_with_headers(
     Ok((response.bytes().await?, content_type))
 }
 
+/// Probes a resource's byte length without downloading its body.
+///
+/// Tries `HEAD` first; when a CDN omits `Content-Length` on `HEAD`, falls back
+/// to a single-byte `Range: bytes=0-0` request and reads the total from
+/// `Content-Range: bytes 0-0/<total>`.
+pub async fn probe_content_length(
+    url: &str,
+    referer: Option<&str>,
+    custom: Option<&HashMap<String, String>>,
+) -> Option<u64> {
+    let cli = client().ok()?;
+    let hdrs = request_headers(url, referer, APP_USER_AGENT, custom);
+
+    if let Ok(resp) = cli.head(url).headers(hdrs.clone()).send().await {
+        if resp.status().is_success() {
+            if let Some(len) = resp
+                .headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .filter(|&n| n > 0)
+            {
+                return Some(len);
+            }
+        }
+    }
+
+    let mut range_hdrs = hdrs;
+    range_hdrs.insert(reqwest::header::RANGE, HeaderValue::from_static("bytes=0-0"));
+    if let Ok(resp) = cli.get(url).headers(range_hdrs).send().await {
+        if resp.status().is_success() {
+            if let Some(total) = resp
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.rsplit('/').next())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .filter(|&n| n > 0)
+            {
+                return Some(total);
+            }
+        }
+    }
+
+    None
+}
+
 /// Sends a `GET` request and turns non-success statuses into [`AppError`].
 async fn get(
     url: &str,

@@ -5,6 +5,7 @@
 	import { isTauri } from '@tauri-apps/api/core';
 	import { SvelteMap } from 'svelte/reactivity';
 	import {
+		ArrowClockwise,
 		DownloadSimple,
 		FilmSlate,
 		FolderOpen,
@@ -194,6 +195,19 @@
 	}
 
 	/* A refresh that lands after the tab was left must not touch it. */
+
+	async function resumeTask(item: DownloadItem) {
+		if (busyId) return;
+		busyId = item.id;
+		try {
+			await downloadsStore.resume(item.id);
+			toast.success('已恢复下载', { description: item.title });
+		} catch (cause) {
+			toast.error('无法恢复下载', { description: downloadErrorMessage(cause) });
+		} finally {
+			busyId = null;
+		}
+	}
 
 	async function cancel(item: DownloadItem) {
 		if (busyId) return;
@@ -453,6 +467,19 @@
 								<X size={12} weight="bold" class="pointer-coarse:size-[15px]" aria-hidden="true" />
 							</button>
 						{:else}
+							{#if item.state === 'failed' || item.state === 'cancelled'}
+								<button
+									type="button"
+									disabled={busy}
+									onclick={() => resumeTask(item)}
+									aria-label="恢复下载 {item.title}"
+									title="恢复下载"
+									class="press tap inline-flex h-8 shrink-0 items-center gap-1 rounded-[7px] bg-accent-soft px-2.5 text-[11px] font-medium text-accent-text transition-colors hover:bg-accent/22 disabled:opacity-35 pointer-coarse:h-11 pointer-coarse:px-3"
+								>
+									<ArrowClockwise size={12} weight="bold" aria-hidden="true" />
+									<span>恢复</span>
+								</button>
+							{/if}
 							{#if item.state === 'completed'}
 								<!-- On a phone this is the row's primary action, so it carries its
 								     name instead of a bare glyph. -->

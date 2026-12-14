@@ -38,24 +38,24 @@
 	{#if modalStore.info}
 		<form
 			method="dialog"
-			class="overflow-hidden rounded-[18px] border border-sep/80 bg-elev p-5 text-center text-label shadow-float"
+			class="glass-strong overflow-hidden rounded-[20px] p-5 text-center text-label"
 		>
 			<h2 id="app-modal-title" class="text-headline text-label">{modalStore.info.title}</h2>
-			<p class="mt-1.5 text-[11px] leading-relaxed whitespace-pre-line text-label-2">
+			<p class="mt-1.5 text-subhead leading-relaxed whitespace-pre-line text-label-2">
 				{modalStore.info.content}
 			</p>
-			<div class="mt-4 flex justify-center gap-2">
+			<div class="mt-5 flex justify-center gap-2">
 				{#if modalStore.info.cancelText}
 					<button
 						value="cancel"
-						class="press h-[26px] flex-1 rounded-[5px] bg-fill text-[12px] font-medium text-label transition-colors hover:bg-fill-2"
+						class="press h-9 flex-1 rounded-full bg-fill text-subhead font-medium text-label transition-colors hover:bg-fill-2 pointer-coarse:h-11"
 					>
 						{modalStore.info.cancelText}
 					</button>
 				{/if}
 				<button
 					value="confirm"
-					class="press h-[26px] flex-1 rounded-[5px] bg-accent text-[12px] font-medium text-accent-label transition-[filter] hover:brightness-105"
+					class="press h-9 flex-1 rounded-full bg-accent text-subhead font-medium text-accent-label transition-[filter] hover:brightness-105 pointer-coarse:h-11"
 				>
 					{modalStore.info.confirmText ?? '确定'}
 				</button>

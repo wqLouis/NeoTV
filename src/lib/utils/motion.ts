@@ -8,9 +8,13 @@
  */
 import { cubicOut } from 'svelte/easing';
 
+export function prefersReducedMotion(): boolean {
+	if (typeof window === 'undefined') return true;
+	return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 export function motionDuration(ms: number): number {
-	if (typeof window === 'undefined') return 0;
-	return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : ms;
+	return prefersReducedMotion() ? 0 : ms;
 }
 
 /** Shared parameters for an in-place disclosure (a folded list, a 简介). A

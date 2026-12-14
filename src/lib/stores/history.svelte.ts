@@ -12,6 +12,10 @@ export interface HistoryItem {
 	 *  to the exact episode". */
 	ruleId?: string;
 	episodeUrl?: string;
+	/** Playback progress in seconds. */
+	position?: number;
+	/** Total episode duration in seconds. */
+	duration?: number;
 }
 
 /** Wire shape from Rust: absent optional fields arrive as `null`, and older
@@ -26,6 +30,8 @@ interface RawHistoryItem {
 	episodeIndex?: number | null;
 	ruleId?: string | null;
 	episodeUrl?: string | null;
+	position?: number | null;
+	duration?: number | null;
 }
 
 /** Maximum number of entries kept, matching the Rust store. */
@@ -51,7 +57,13 @@ function normalize(item: HistoryItem): HistoryItem {
 		episode: item.episode ?? null,
 		...(typeof item.episodeIndex === 'number' ? { episodeIndex: item.episodeIndex } : {}),
 		...(item.ruleId ? { ruleId: item.ruleId } : {}),
-		...(item.episodeUrl ? { episodeUrl: item.episodeUrl } : {})
+		...(item.episodeUrl ? { episodeUrl: item.episodeUrl } : {}),
+		...(typeof item.position === 'number' && Number.isFinite(item.position) && item.position > 0
+			? { position: Math.floor(item.position) }
+			: {}),
+		...(typeof item.duration === 'number' && Number.isFinite(item.duration) && item.duration > 0
+			? { duration: Math.floor(item.duration) }
+			: {})
 	};
 }
 
@@ -64,7 +76,9 @@ function fromRaw(item: RawHistoryItem): HistoryItem {
 		episode: item.episode ?? null,
 		episodeIndex: item.episodeIndex ?? item.episode_index ?? undefined,
 		ruleId: item.ruleId ?? undefined,
-		episodeUrl: item.episodeUrl ?? undefined
+		episodeUrl: item.episodeUrl ?? undefined,
+		position: item.position ?? undefined,
+		duration: item.duration ?? undefined
 	});
 }
 
@@ -147,3 +161,19 @@ function createHistoryStore() {
 }
 
 export const historyStore = createHistoryStore();
+
+/** Formats seconds as `MM:SS` or `H:MM:SS` for history & resume labels. */
+export function formatPlaybackTime(seconds: number): string {
+	const total = Math.max(0, Math.floor(seconds));
+	const h = Math.floor(total / 3600);
+	const m = Math.floor((total % 3600) / 60);
+	const s = total % 60;
+	const pad = (n: number) => String(n).padStart(2, '0');
+	return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+}
+
+/** 0–100 progress percentage, or null when duration is unknown. */
+export function playbackPercent(item: Pick<HistoryItem, 'position' | 'duration'>): number | null {
+	if (!item.position || !item.duration || item.duration <= 0) return null;
+	return Math.min(100, Math.max(0, Math.round((item.position / item.duration) * 100)));
+}

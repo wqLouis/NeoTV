@@ -44,6 +44,12 @@ pub struct HistoryItem {
     pub rule_id: Option<String>,
     #[serde(default)]
     pub episode_url: Option<String>,
+    /// Playback position in seconds and total duration in seconds, so the
+    /// library can show where the viewer left off and resume at the exact spot.
+    #[serde(default)]
+    pub position: Option<f64>,
+    #[serde(default)]
+    pub duration: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -342,6 +348,8 @@ mod tests {
             episode_index: None,
             rule_id: None,
             episode_url: None,
+            position: None,
+            duration: None,
         }
     }
 
@@ -399,6 +407,8 @@ mod tests {
             episode_index: Some(3),
             rule_id: Some("kz-anime".to_owned()),
             episode_url: Some("https://example.test/play/3".to_owned()),
+            position: Some(754.0),
+            duration: Some(2700.0),
             ..item
         };
 
@@ -409,6 +419,8 @@ mod tests {
             json.contains("\"episodeUrl\":\"https://example.test/play/3\""),
             "{json}"
         );
+        assert!(json.contains("\"position\":754.0"), "{json}");
+        assert!(json.contains("\"duration\":2700.0"), "{json}");
         let restored: HistoryItem = serde_json::from_str(&json).unwrap();
         assert_eq!(restored.episode_index, Some(3));
         assert_eq!(restored.rule_id.as_deref(), Some("kz-anime"));
@@ -416,6 +428,8 @@ mod tests {
             restored.episode_url.as_deref(),
             Some("https://example.test/play/3")
         );
+        assert_eq!(restored.position, Some(754.0));
+        assert_eq!(restored.duration, Some(2700.0));
 
         // Files written before the camelCase rename still deserialize, and
         // files written before the resume fields existed get `None`.
@@ -426,6 +440,8 @@ mod tests {
         assert_eq!(legacy.episode_index, Some(3));
         assert_eq!(legacy.rule_id, None);
         assert_eq!(legacy.episode_url, None);
+        assert_eq!(legacy.position, None);
+        assert_eq!(legacy.duration, None);
     }
 
     #[test]

@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufReader, BufWriter};
+use std::io::{BufReader, BufWriter, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -33,7 +33,7 @@ use sha2::{Digest, Sha256};
 use tauri::window::{ProgressBarState, ProgressBarStatus};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
-use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncSeekExt, AsyncWrite, AsyncWriteExt};
 use tokio::task::JoinSet;
 
 use crate::http;
@@ -47,6 +47,10 @@ const FETCH_WINDOW: usize = 4;
 const FOLDER: &str = "NeoTV";
 /// The viewer's own choice of folder, kept in the app's config directory.
 const DIRECTORY_CHOICE_FILE: &str = "download-folder.json";
+/// Persisted in-flight & failed download checkpoints so downloads recover across restarts.
+const CHECKPOINT_FILE: &str = "download-queue.json";
+/// Flush the part file and persist progress every N segments for crash resilience.
+const CHECKPOINT_INTERVAL: u64 = 10;
 /// Longest file stem kept from a title, in characters.
 const MAX_STEM_CHARS: usize = 80;
 /// Sidecar extension; the media file beside it is always `.mp4`.
@@ -176,6 +180,10 @@ pub struct Task {
     id: String,
     app: AppHandle,
     request: DownloadRequest,
+    root: PathBuf,
+    stem: Mutex<Option<String>>,
+    part_path: Mutex<Option<PathBuf>>,
+    fragmented: AtomicBool,
     state: AtomicU8,
     done: AtomicU64,
     total: AtomicU64,
@@ -186,6 +194,36 @@ pub struct Task {
     duration: Mutex<Option<f64>>,
     created_at: u64,
 }
+
+/// On-disk recovery record for a queued, running, or failed download.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Checkpoint {
+    id: String,
+    request: DownloadRequest,
+    root: PathBuf,
+    #[serde(default)]
+    stem: Option<String>,
+    #[serde(default)]
+    part_path: Option<PathBuf>,
+    #[serde(default)]
+    fragmented: bool,
+    #[serde(default)]
+    segments_done: u64,
+    #[serde(default)]
+    segments_total: u64,
+    #[serde(default)]
+    bytes: u64,
+    #[serde(default)]
+    duration: Option<f64>,
+    state: DownloadState,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    created_at: u64,
+}
+
+/// Serializes writes to `download-queue.json` so concurrent tasks never race.
+static CHECKPOINT_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 /// Every download this process knows about, finished or not.
 static TASKS: LazyLock<Mutex<BTreeMap<String, Arc<Task>>>> =
@@ -221,6 +259,183 @@ fn choice_file(app: &AppHandle) -> PathBuf {
         .app_config_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
         .join(DIRECTORY_CHOICE_FILE)
+}
+
+fn checkpoint_file(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_config_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join(CHECKPOINT_FILE)
+}
+
+fn task_to_checkpoint(task: &Arc<Task>) -> Checkpoint {
+    Checkpoint {
+        id: task.id.clone(),
+        request: task.request.clone(),
+        root: task.root.clone(),
+        stem: task.stem.lock().clone(),
+        part_path: task.part_path.lock().clone(),
+        fragmented: task.fragmented.load(Ordering::Relaxed),
+        segments_done: task.done.load(Ordering::Relaxed),
+        segments_total: task.total.load(Ordering::Relaxed),
+        bytes: task.bytes.load(Ordering::Relaxed),
+        duration: *task.duration.lock(),
+        state: DownloadState::from_code(task.state.load(Ordering::Relaxed)),
+        error: task.error.lock().clone(),
+        created_at: task.created_at,
+    }
+}
+
+/// Persists all recoverable tasks (queued, downloading, or failed) atomically.
+fn persist_checkpoints(app: &AppHandle) {
+    let entries: Vec<Checkpoint> = TASKS
+        .lock()
+        .values()
+        .filter(|task| {
+            let state = DownloadState::from_code(task.state.load(Ordering::Relaxed));
+            matches!(
+                state,
+                DownloadState::Queued | DownloadState::Downloading | DownloadState::Failed
+            )
+        })
+        .map(task_to_checkpoint)
+        .collect();
+
+    let file = checkpoint_file(app);
+    let _guard = CHECKPOINT_LOCK.lock();
+
+    if entries.is_empty() {
+        let _ = std::fs::remove_file(&file);
+        return;
+    }
+
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    let Ok(encoded) = serde_json::to_vec_pretty(&entries) else {
+        return;
+    };
+    let tmp = file.with_extension("json.tmp");
+    if std::fs::write(&tmp, encoded).is_ok() {
+        let _ = std::fs::rename(&tmp, &file);
+    }
+}
+
+fn read_checkpoints(app: &AppHandle) -> Vec<Checkpoint> {
+    let file = checkpoint_file(app);
+    std::fs::read(file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<Checkpoint>>(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn spawn_task(task: Arc<Task>) {
+    let root = task.root.clone();
+    let worker = Arc::clone(&task);
+
+    tauri::async_runtime::spawn(async move {
+        /* Queued until a slot is free: `run` is what flips the state to
+           `downloading`, so the list reads honestly while a season waits. */
+        let slot = SLOTS.acquire().await;
+        if slot.is_err() {
+            finish(&worker, Err("下载队列已关闭".to_owned()));
+            return;
+        }
+        let outcome = run(&worker, &root).await;
+        drop(slot);
+        finish(&worker, outcome);
+    });
+}
+
+/// Restores interrupted and failed downloads from disk on app startup.
+///
+/// Tasks that were `queued` or `downloading` when the app closed are
+/// automatically re-queued and resumed from their saved segment checkpoint;
+/// `failed` tasks stay visible in the list ready for one-tap resume.
+pub fn recover(app: AppHandle) {
+    let checkpoints = read_checkpoints(&app);
+    if checkpoints.is_empty() {
+        return;
+    }
+
+    let mut resumed = 0usize;
+    let mut restored_failed = 0usize;
+
+    for cp in checkpoints {
+        let should_run = cp.state.is_running();
+        let initial_state = if should_run {
+            DownloadState::Queued
+        } else {
+            DownloadState::Failed
+        };
+
+        let target_path = cp
+            .stem
+            .as_deref()
+            .map(|stem| cp.root.join(format!("{stem}.mp4")));
+
+        let task = Arc::new(Task {
+            id: cp.id.clone(),
+            app: app.clone(),
+            request: cp.request,
+            root: cp.root,
+            stem: Mutex::new(cp.stem),
+            part_path: Mutex::new(cp.part_path),
+            fragmented: AtomicBool::new(cp.fragmented),
+            state: AtomicU8::new(initial_state.code()),
+            done: AtomicU64::new(cp.segments_done),
+            total: AtomicU64::new(cp.segments_total),
+            bytes: AtomicU64::new(cp.bytes),
+            cancel: AtomicBool::new(false),
+            error: Mutex::new(if should_run { None } else { cp.error }),
+            path: Mutex::new(target_path),
+            duration: Mutex::new(cp.duration),
+            created_at: cp.created_at,
+        });
+
+        TASKS.lock().insert(task.id.clone(), Arc::clone(&task));
+
+        if should_run {
+            resumed += 1;
+            spawn_task(task);
+        } else {
+            restored_failed += 1;
+        }
+    }
+
+    if resumed > 0 || restored_failed > 0 {
+        info!(
+            "Recovered downloads: {} auto-resumed, {} failed awaiting retry",
+            resumed, restored_failed
+        );
+        persist_checkpoints(&app);
+    }
+}
+
+/// Resumes a failed or cancelled download from its saved partial segments.
+pub fn resume(app: AppHandle, id: &str) -> Result<DownloadItem, String> {
+    let task = TASKS
+        .lock()
+        .get(id)
+        .cloned()
+        .ok_or_else(|| "没有找到可恢复的下载任务".to_owned())?;
+
+    let state = DownloadState::from_code(task.state.load(Ordering::Relaxed));
+    if state.is_running() {
+        return Ok(snapshot(&task));
+    }
+    if state == DownloadState::Completed {
+        return Err("这个下载已经完成".to_owned());
+    }
+
+    task.cancel.store(false, Ordering::Relaxed);
+    *task.error.lock() = None;
+    set_state(&task, DownloadState::Queued);
+    persist_checkpoints(&app);
+    spawn_task(Arc::clone(&task));
+
+    Ok(snapshot(&task))
 }
 
 /// Persisted as `{ "directory": "/absolute/path" }`; `null` means the default.
@@ -338,10 +553,15 @@ pub fn start(app: AppHandle, request: DownloadRequest) -> DownloadItem {
         return item;
     }
 
+    let root = directory(&app);
     let task = Arc::new(Task {
         id: new_id(&request),
         app: app.clone(),
         request: request.clone(),
+        root,
+        stem: Mutex::new(None),
+        part_path: Mutex::new(None),
+        fragmented: AtomicBool::new(false),
         state: AtomicU8::new(DownloadState::Queued.code()),
         done: AtomicU64::new(0),
         total: AtomicU64::new(0),
@@ -355,22 +575,8 @@ pub fn start(app: AppHandle, request: DownloadRequest) -> DownloadItem {
 
     let item = snapshot(&task);
     TASKS.lock().insert(task.id.clone(), Arc::clone(&task));
-
-    let root = directory(&app);
-    let worker = Arc::clone(&task);
-
-    tauri::async_runtime::spawn(async move {
-        /* Queued until a slot is free: `run` is what flips the state to
-           `downloading`, so the list reads honestly while a season waits. */
-        let slot = SLOTS.acquire().await;
-        if slot.is_err() {
-            finish(&worker, Err("下载队列已关闭".to_owned()));
-            return;
-        }
-        let outcome = run(&worker, &root).await;
-        drop(slot);
-        finish(&worker, outcome);
-    });
+    persist_checkpoints(&app);
+    spawn_task(task);
 
     item
 }
@@ -413,21 +619,30 @@ pub fn cancel(id: &str) -> Result<(), String> {
        itself do nothing when its slot comes round. */
     if DownloadState::from_code(task.state.load(Ordering::Relaxed)) == DownloadState::Queued {
         set_state(&task, DownloadState::Cancelled);
+        cleanup_partials(&task);
+        persist_checkpoints(&task.app);
     }
     Ok(())
 }
 
 /// Deletes a download: the media file, its sidecar and the list entry.
 pub async fn remove(app: &AppHandle, id: &str) -> Result<(), String> {
-    {
+    let removed_task = {
         let mut tasks = TASKS.lock();
 
         if let Some(task) = tasks.get(id) {
             if DownloadState::from_code(task.state.load(Ordering::Relaxed)).is_running() {
                 return Err("请先取消这个下载".to_owned());
             }
-            tasks.remove(id);
+            tasks.remove(id)
+        } else {
+            None
         }
+    };
+
+    if let Some(task) = removed_task {
+        cleanup_partials(&task);
+        persist_checkpoints(app);
     }
 
     let mut entry = None;
@@ -470,9 +685,20 @@ async fn run(task: &Arc<Task>, root: &Path) -> Result<PathBuf, String> {
         .store(plan.segments.len() as u64, Ordering::Relaxed);
     *task.duration.lock() = Some(plan.duration());
 
-    let stem = unique_stem(root, &file_stem(&task.request)).await;
+    let stem = {
+        let existing = task.stem.lock().clone();
+        match existing {
+            Some(stem) => stem,
+            None => {
+                let stem = unique_stem(root, &file_stem(&task.request)).await;
+                *task.stem.lock() = Some(stem.clone());
+                stem
+            }
+        }
+    };
     let target = root.join(format!("{stem}.mp4"));
     *task.path.lock() = Some(target.clone());
+    persist_checkpoints(&task.app);
 
     let keys = resolve_keys(&plan, headers.as_ref()).await?;
     let source = walk_plan(task, &plan, &keys, headers.as_ref(), root, &stem).await?;
@@ -569,6 +795,11 @@ async fn resolve_keys(
 }
 
 /// Walks the plan into one file, reporting progress as it goes.
+///
+/// If a matching partial file from an earlier interrupted run exists on disk
+/// and its byte length covers the last checkpointed segment, opens it at the
+/// exact saved byte offset and resumes from `segments_done` instead of starting
+/// over.
 async fn walk_plan(
     task: &Arc<Task>,
     plan: &DownloadPlan,
@@ -583,21 +814,68 @@ async fn walk_plan(
         false => format!("{stem}.ts.part"),
     });
 
-    let file = tokio::fs::File::create(&part)
-        .await
-        .map_err(|err| format!("无法写入 {}: {err}", part.display()))?;
+    let saved_done = task.done.load(Ordering::Relaxed);
+    let saved_bytes = task.bytes.load(Ordering::Relaxed);
+    let can_resume = saved_done > 0
+        && (saved_done as usize) < plan.segments.len()
+        && saved_bytes > 0
+        && task.fragmented.load(Ordering::Relaxed) == fragmented
+        && tokio::fs::metadata(&part)
+            .await
+            .map(|meta| meta.is_file() && meta.len() >= saved_bytes)
+            .unwrap_or(false);
+
+    let (file, start_index) = if can_resume {
+        let mut f = tokio::fs::OpenOptions::new()
+            .write(true)
+            .open(&part)
+            .await
+            .map_err(|err| format!("无法打开续传文件 {}: {err}", part.display()))?;
+        /* Trim any trailing bytes written after the last saved checkpoint so
+           re-fetching from `saved_done` never duplicates data. */
+        f.set_len(saved_bytes)
+            .await
+            .map_err(|err| format!("无法对齐续传文件 {}: {err}", part.display()))?;
+        f.seek(SeekFrom::End(0))
+            .await
+            .map_err(|err| format!("无法定位续传文件 {}: {err}", part.display()))?;
+        info!(
+            "Resuming {} from segment {}/{} ({} bytes)",
+            part.display(),
+            saved_done,
+            plan.segments.len(),
+            saved_bytes
+        );
+        (f, saved_done as usize)
+    } else {
+        task.done.store(0, Ordering::Relaxed);
+        task.bytes.store(0, Ordering::Relaxed);
+        let f = tokio::fs::File::create(&part)
+            .await
+            .map_err(|err| format!("无法写入 {}: {err}", part.display()))?;
+        (f, 0usize)
+    };
+
+    task.fragmented.store(fragmented, Ordering::Relaxed);
+    *task.part_path.lock() = Some(part.clone());
+
     let mut sink = tokio::io::BufWriter::with_capacity(1 << 20, file);
 
-    if let Some(init) = &plan.init {
-        let (data, _) = http::fetch_bytes_with_headers(init, None, headers)
-            .await
-            .map_err(|err| format!("无法获取初始化片段: {err}"))?;
-        sink.write_all(&data)
-            .await
-            .map_err(|err| format!("写入失败: {err}"))?;
+    if start_index == 0 {
+        if let Some(init) = &plan.init {
+            let (data, _) = http::fetch_bytes_with_headers(init, None, headers)
+                .await
+                .map_err(|err| format!("无法获取初始化片段: {err}"))?;
+            sink.write_all(&data)
+                .await
+                .map_err(|err| format!("写入失败: {err}"))?;
+            task.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
+        }
     }
 
-    write_segments(
+    let app_for_cp = task.app.clone();
+    write_segments_from(
+        start_index,
         plan,
         keys,
         headers,
@@ -605,8 +883,12 @@ async fn walk_plan(
         || task.cancel.load(Ordering::Relaxed),
         |written| {
             task.bytes.fetch_add(written as u64, Ordering::Relaxed);
-            task.done.fetch_add(1, Ordering::Relaxed);
+            let done = task.done.fetch_add(1, Ordering::Relaxed) + 1;
             report_progress(task);
+            done.is_multiple_of(CHECKPOINT_INTERVAL)
+        },
+        || {
+            persist_checkpoints(&app_for_cp);
         },
     )
     .await?;
@@ -635,6 +917,7 @@ async fn walk_plan(
 /// Split from [`walk_plan`] so the fetch order, the decryption and the
 /// cancel/progress wiring can be exercised without a Tauri application around
 /// them.
+#[cfg_attr(not(test), allow(dead_code))]
 async fn write_segments<W, Cancelled, Segment>(
     plan: &DownloadPlan,
     keys: &HashMap<String, Vec<u8>>,
@@ -648,14 +931,47 @@ where
     Cancelled: Fn() -> bool,
     Segment: FnMut(usize),
 {
+    write_segments_from(
+        0,
+        plan,
+        keys,
+        headers,
+        sink,
+        cancelled,
+        |written| {
+            on_segment(written);
+            false
+        },
+        || {},
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn write_segments_from<W, Cancelled, Segment, Checkpoint>(
+    start_index: usize,
+    plan: &DownloadPlan,
+    keys: &HashMap<String, Vec<u8>>,
+    headers: Option<&HashMap<String, String>>,
+    sink: &mut W,
+    cancelled: Cancelled,
+    mut on_segment: Segment,
+    mut on_checkpoint: Checkpoint,
+) -> Result<usize, String>
+where
+    W: AsyncWrite + Unpin,
+    Cancelled: Fn() -> bool,
+    Segment: FnMut(usize) -> bool,
+    Checkpoint: FnMut(),
+{
     /* Segments are fetched from spawned tasks, so the headers travel as a
     shared copy rather than a borrow. */
     let headers: Option<Arc<HashMap<String, String>>> =
         headers.map(|headers| Arc::new(headers.clone()));
     let mut queue: JoinSet<(usize, Result<Bytes, String>)> = JoinSet::new();
     let mut fetched: BTreeMap<usize, Bytes> = BTreeMap::new();
-    let mut next_fetch = 0usize;
-    let mut next_write = 0usize;
+    let mut next_fetch = start_index;
+    let mut next_write = start_index;
 
     loop {
         if cancelled() {
@@ -692,7 +1008,17 @@ where
         };
 
         let (index, bytes) = joined.map_err(|err| format!("下载线程失败: {err}"))?;
-        fetched.insert(index, bytes?);
+        let data = match bytes {
+            Ok(data) => data,
+            Err(err) => {
+                /* Flush whatever contiguous segments were already written so a
+                   subsequent resume starts right at `next_write`. */
+                let _ = sink.flush().await;
+                on_checkpoint();
+                return Err(err);
+            }
+        };
+        fetched.insert(index, data);
 
         while let Some(data) = fetched.remove(&next_write) {
             if cancelled() {
@@ -703,7 +1029,12 @@ where
                 .await
                 .map_err(|err| format!("写入失败: {err}"))?;
             next_write += 1;
-            on_segment(data.len());
+            if on_segment(data.len()) {
+                sink.flush()
+                    .await
+                    .map_err(|err| format!("写入失败: {err}"))?;
+                on_checkpoint();
+            }
         }
     }
 
@@ -795,6 +1126,9 @@ fn finish(task: &Arc<Task>, outcome: Result<PathBuf, String>) {
                 warn!("Cannot write sidecar for {}: {err}", path.display());
             }
 
+            *task.part_path.lock() = None;
+            persist_checkpoints(&task.app);
+
             notify(
                 &task.app,
                 "下载完成",
@@ -814,15 +1148,22 @@ fn finish(task: &Arc<Task>, outcome: Result<PathBuf, String>) {
             warn!("Download {} stopped: {err}", task.id);
 
             match cancelled {
-                true => notify(&task.app, "下载已取消", &task.request.title),
-                false => notify(
-                    &task.app,
-                    "下载失败",
-                    &format!("{}：{err}", task.request.title),
-                ),
+                true => {
+                    cleanup_partials(task);
+                    notify(&task.app, "下载已取消", &task.request.title);
+                }
+                false => {
+                    /* Keep the partial file on disk so resuming picks up from
+                       the last checkpointed segment instead of restarting. */
+                    notify(
+                        &task.app,
+                        "下载失败",
+                        &format!("{}：{err}", task.request.title),
+                    );
+                }
             }
 
-            cleanup_partials(task);
+            persist_checkpoints(&task.app);
         }
     }
 

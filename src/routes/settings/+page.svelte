@@ -22,6 +22,7 @@
 	import { toast } from 'svelte-sonner';
 	import { applyWindowDecorations } from '#lib/utils/window-chrome';
 	import { UI_SCALE_OPTIONS } from '#lib/utils/ui-scale';
+	import { formatBytes } from '#lib/utils/format';
 
 	/* Only desktop windows own a title bar; Android/iOS have no decorations. */
 	let canUseSystemDecorations = $state(false);
@@ -134,10 +135,17 @@
 
 	const builtinApis = Object.entries(API_SITES).filter(([, site]) => !site.adult);
 
-	function formatBytes(bytes: number): string {
-		if (bytes < 1024) return `${bytes} B`;
-		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-		return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+	function confirmRemoveCustomApi(index: number, name: string) {
+		modalStore.show({
+			title: `删除自定义片源「${name}」`,
+			content: '删除后需要重新填写接口地址才能再次使用。',
+			confirmText: '删除片源',
+			cancelText: '取消',
+			onConfirm: () => {
+				settingsStore.removeCustomApi(index);
+				toast.success('已删除自定义片源');
+			}
+		});
 	}
 
 	function addCustomApi() {
@@ -444,10 +452,10 @@
 					<button
 						type="button"
 						aria-label={`删除 ${api.name}`}
-						onclick={() => settingsStore.removeCustomApi(index)}
-						class="press relative grid size-6 place-items-center rounded-[4px] bg-fill text-label-2 transition-colors after:absolute after:inset-0 after:content-[''] hover:text-bad pointer-coarse:after:-inset-2.5"
+						onclick={() => confirmRemoveCustomApi(index, api.name)}
+						class="press relative grid size-7 place-items-center rounded-control bg-fill text-label-2 transition-colors after:absolute after:inset-0 after:content-[''] hover:text-bad-text pointer-coarse:size-11"
 					>
-						<TrashSimple size={11} aria-hidden="true" />
+						<TrashSimple size={12} aria-hidden="true" />
 					</button>
 				{/snippet}
 			</SettingsRow>
@@ -513,7 +521,7 @@
 		<button
 			type="button"
 			onclick={resetSettings}
-			class="tap flex w-full items-center px-4 py-2.5 text-left text-[12px] text-bad transition-colors hover:bg-fill/50"
+			class="tap flex w-full items-center px-4 py-2.5 text-left text-subhead text-bad-text transition-colors hover:bg-fill/50 pointer-coarse:min-h-11"
 		>
 			恢复默认设置
 		</button>

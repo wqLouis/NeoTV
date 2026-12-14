@@ -57,13 +57,13 @@
 	type="button"
 	{onclick}
 	oncontextmenu={openContextMenu}
-	class="group/card flex w-full flex-col gap-1.5 text-left outline-none {className}"
+	class="press group/card flex w-full flex-col gap-1.5 text-left outline-none {className}"
 	aria-label={label}
 	aria-haspopup={contextItems.length > 0 ? 'menu' : undefined}
 >
-	<!-- Borderless: the artwork is the card, no ring, no resting shadow. -->
+	<!-- Borderless: the artwork is the card, with a subtle neutral edge outline. -->
 	<div
-		class="relative aspect-2/3 w-full overflow-hidden rounded-[12px] transition-[translate,box-shadow] duration-(--dur-2) ease-(--ease-standard) group-focus-visible/card:outline-2 group-focus-visible/card:outline-offset-2 group-focus-visible/card:outline-accent [@media(hover:hover)]:group-hover/card:-translate-y-0.5 [@media(hover:hover)]:group-hover/card:shadow-float"
+		class="relative aspect-2/3 w-full overflow-hidden rounded-tile outline-1 -outline-offset-1 outline-black/10 transition-[translate,box-shadow] duration-(--dur-2) ease-(--ease-standard) group-focus-visible/card:outline-2 group-focus-visible/card:outline-offset-2 group-focus-visible/card:outline-accent dark:outline-white/10 [@media(hover:hover)]:group-hover/card:-translate-y-0.5 [@media(hover:hover)]:group-hover/card:shadow-float"
 	>
 		<CachedImage
 			src={art}
@@ -73,18 +73,20 @@
 		/>
 		{#if rating}
 			<span
-				class="tnum absolute top-1.5 right-1.5 rounded-[6px] bg-black/50 px-1.5 py-[3px] text-[11px] leading-none font-semibold text-white/92 backdrop-blur-[6px]"
+				class="tnum absolute top-1.5 right-1.5 rounded-[6px] bg-black/58 px-1.5 py-[3px] text-footnote leading-none font-semibold text-white/95 backdrop-blur-[6px]"
 			>
 				{rating}
 			</span>
 		{/if}
 	</div>
 	<div class="min-w-0 px-px">
-		<p class="truncate text-[13px] leading-[1.35] font-medium tracking-[-0.005em] text-label">
+		<p {title} class="truncate text-body leading-[1.35] font-medium text-label">
 			{title}
 		</p>
 		{#if caption}
-			<p class="mt-[3px] truncate text-[11px] leading-[1.35] text-label-3">{caption}</p>
+			<p title={caption} class="mt-[3px] truncate text-footnote leading-[1.35] text-label-3">
+				{caption}
+			</p>
 		{/if}
 	</div>
 </button>

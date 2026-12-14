@@ -33,12 +33,12 @@
 	--accent-strong: #c4740a;
 	--accent-soft: rgba(232, 137, 12, 0.14);
 	--accent-label: #1b0e00;
-	/* Accent as text: the fill amber is too light on white or its own tint. */
 	--accent-text: #8f4a00;
 
 	--good: #1e8a3e;
 	--warn: #b25000;
-	--bad: #d70015;
+	--bad: #c41222;
+	--bad-text: #b81020;
 
 	--glass: rgba(244, 244, 246, 0.76);
 	--glass-strong: rgba(250, 250, 252, 0.9);
@@ -61,112 +61,29 @@
 
 	/*
 	 * Motion ladder. Durations step by role: feedback (1), controls (2),
-	 * surfaces (3), large transitions (4). Curves: Apple's sheet curve for
-	 * geometry, expo-out for entrances, expo-in for exits, and two sampled
-	 * spring curves (ζ 0.72 / ω 18 and ζ 0.55 / ω 26) for anything that should
-	 * feel physical — selection, thumbs, popovers.
+	 * surfaces (3), large transitions (4). Zero-bounce deceleration curves keep
+	 * menus, sheets, and selection crisp and interruptible.
 	 */
 	--dur-1: 90ms;
 	--dur-2: 150ms;
 	--dur-3: 240ms;
 	--dur-4: 340ms;
-	--ease-standard: cubic-bezier(0.32, 0.72, 0, 1);
+	--ease-standard: cubic-bezier(0.2, 0, 0, 1);
 	--ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 	--ease-in: cubic-bezier(0.4, 0, 1, 1);
 	--ease-soft: cubic-bezier(0.25, 1, 0.5, 1);
-	--ease-spring: linear(
-		0 0%,
-		0.0284 2.27%,
-		0.1002 4.55%,
-		0.1983 6.82%,
-		0.3094 9.09%,
-		0.4234 11.36%,
-		0.5335 13.64%,
-		0.6349 15.91%,
-		0.7249 18.18%,
-		0.8021 20.45%,
-		0.8662 22.73%,
-		0.9179 25%,
-		0.9582 27.27%,
-		0.9884 29.55%,
-		1.01 31.82%,
-		1.0244 34.09%,
-		1.0332 36.36%,
-		1.0374 38.64%,
-		1.0384 40.91%,
-		1.037 43.18%,
-		1.034 45.45%,
-		1.0302 47.73%,
-		1.0259 50%,
-		1.0215 52.27%,
-		1.0173 54.55%,
-		1.0135 56.82%,
-		1.0101 59.09%,
-		1.0072 61.36%,
-		1.0048 63.64%,
-		1.0029 65.91%,
-		1.0014 68.18%,
-		1.0003 70.45%,
-		0.9995 72.73%,
-		0.999 75%,
-		0.9987 77.27%,
-		0.9985 79.55%,
-		0.9985 81.82%,
-		0.9986 84.09%,
-		0.9987 86.36%,
-		0.9989 88.64%,
-		0.999 90.91%,
-		0.9992 93.18%,
-		0.9994 95.45%,
-		0.9995 97.73%,
-		1 100%
-	);
-	--ease-pop: linear(
-		0 0%,
-		0.0654 3.33%,
-		0.2222 6.67%,
-		0.4192 10%,
-		0.6185 13.33%,
-		0.7948 16.67%,
-		0.9347 20%,
-		1.0337 23.33%,
-		1.0941 26.67%,
-		1.122 30%,
-		1.1252 33.33%,
-		1.112 36.67%,
-		1.0897 40%,
-		1.0643 43.33%,
-		1.0398 46.67%,
-		1.0191 50%,
-		1.0032 53.33%,
-		0.9925 56.67%,
-		0.9864 60%,
-		0.9841 63.33%,
-		0.9846 66.67%,
-		0.9868 70%,
-		0.9898 73.33%,
-		0.993 76.67%,
-		0.996 80%,
-		0.9984 83.33%,
-		1.0001 86.67%,
-		1.0013 90%,
-		1.0019 93.33%,
-		1.002 96.67%,
-		1 100%
-	);
+	--ease-spring: cubic-bezier(0.2, 0, 0, 1);
+	--ease-pop: cubic-bezier(0.16, 1, 0.3, 1);
 
 	/*
 	 * UI scale: applied as zoom on <html>; the usable layout viewport shrinks
 	 * by the same factor, so explicit viewport sizes read these tokens.
 	 */
 	--ui-scale: 1;
-	/* `dvh` needs a 2022+ engine; engines that predate it drop the second
-	   declaration and keep the static `vh` fallback instead of collapsing the
-	   whole shell to `auto` (which left the app unscrollable). */
 	--app-h: 100vh;
 	--app-h: calc(100dvh / var(--ui-scale, 1));
-	--app-w: 100vw;
-	--app-w: calc(100vw / var(--ui-scale, 1));
+	--app-w: 100%;
+	--app-w: calc(100dvw / var(--ui-scale, 1));
 
 	/*
 	 * System insets. iOS/Safari fills these through env(); the Android host
@@ -235,8 +152,8 @@
 	--player-chrome: rgba(18, 18, 20, 0.72);
 	/* Scroll edge veil: peaks around 40%, never a solid band. */
 	--bg-scrim: rgba(233, 233, 236, 0.4);
-	--toast-bg: var(--menu-bg);
-	--toast-blur: blur(28px) saturate(180%);
+	--toast-bg: var(--glass);
+	--toast-blur: blur(36px) saturate(200%);
 
 	/*
 	 * Toasts. A toast is a paragraph with an icon, so it takes a reading width
@@ -244,8 +161,8 @@
 	 * a 13rem pill would wrap a two-word message into three lines.
 	 */
 	--toast-w: min(24rem, calc(var(--app-w) - 2rem));
-	--toast-pad: 13px 16px;
-	--toast-radius: 13px;
+	--toast-pad: 11px 14px;
+	--toast-radius: 18px;
 	--toast-font: 13.5px;
 	/* Clear of the bottom chrome: the tab bar owns the bottom on a phone. */
 	--toast-gap-bottom: 1rem;
@@ -266,9 +183,9 @@
 	--sidebar: #1f1f21;
 
 	--label: #f5f5f7;
-	--label-2: rgba(235, 235, 245, 0.72);
-	--label-3: rgba(235, 235, 245, 0.55);
-	--label-4: rgba(235, 235, 245, 0.2);
+	--label-2: rgba(235, 235, 245, 0.74);
+	--label-3: rgba(235, 235, 245, 0.64);
+	--label-4: rgba(235, 235, 245, 0.24);
 
 	--sep: rgba(255, 255, 255, 0.09);
 	--sep-strong: rgba(255, 255, 255, 0.16);
@@ -278,7 +195,8 @@
 
 	--good: #32d74b;
 	--warn: #ff9f0a;
-	--bad: #ff453a;
+	--bad: #d93025;
+	--bad-text: #ff6961;
 
 	--glass: rgba(32, 32, 34, 0.74);
 	--glass-strong: rgba(40, 40, 43, 0.86);
@@ -301,12 +219,6 @@
 	--seg-thumb: rgba(255, 255, 255, 0.22);
 }
 
-/*
- * The accent is not part of a *surface's* palette: a nested `.dark` panel (the
- * player's settings sheet) must keep whatever accent the app is using, including
- * a Material You one written inline on <html>. Only the root, dark or in the
- * player, falls back to the built-in orange.
- */
 :root.dark,
 :root[data-surface='player'] {
 	--accent: #ff9f0a;
@@ -357,6 +269,7 @@
 	--color-good: var(--good);
 	--color-warn: var(--warn);
 	--color-bad: var(--bad);
+	--color-bad-text: var(--bad-text);
 
 	/* Liquid Glass type ramp */
 	--text-title-1: 1.75rem; /* 28 */
@@ -524,13 +437,11 @@
 	body {
 		overflow: hidden;
 		height: 100%;
-		-webkit-user-select: none;
-		user-select: none;
 		-webkit-touch-callout: none;
 		background: var(--bg);
 		color: var(--label);
-		font-size: 13.5px;
-		line-height: 1.4;
+		font-size: 0.875rem;
+		line-height: 1.45;
 		letter-spacing: -0.003em;
 		overscroll-behavior: none;
 		-webkit-tap-highlight-color: transparent;
@@ -564,7 +475,9 @@
 	}
 
 	button,
-	[role='button'] {
+	[role='button'],
+	nav,
+	[role='tablist'] {
 		-webkit-user-select: none;
 		user-select: none;
 		touch-action: manipulation;
@@ -589,7 +502,7 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		*,
+		*:not([data-spinner]),
 		::before,
 		::after {
 			animation-duration: 0.01ms !important;
@@ -624,13 +537,6 @@
 			var(--elevation-float);
 	}
 
-	/*
-	 * Player chrome: one material behind every floating control over video —
-	 * chips, pills, the transport panel, the hover time capsule and the debug
-	 * panel. A specular line on top, one hairline ring and float elevation; the
-	 * fill is the caller's (`bg-[var(--player-chrome)]`) so hover states can
-	 * lighten it without losing the hairline.
-	 */
 	.player-chrome {
 		-webkit-backdrop-filter: blur(28px) saturate(180%);
 		backdrop-filter: blur(28px) saturate(180%);
@@ -640,7 +546,6 @@
 			var(--elevation-float);
 	}
 
-	/* Tahoe sidebar: translucent window material, floating over the canvas. */
 	.material-sidebar {
 		background-color: var(--glass);
 		-webkit-backdrop-filter: blur(40px) saturate(180%);
@@ -651,15 +556,16 @@
 			var(--elevation-panel);
 	}
 
-	/* macOS control surfaces: flat fill, hairline, tiny inner light. */
 	.control {
 		background-color: var(--fill);
 		box-shadow:
 			inset 0 0.5px 0 var(--glass-highlight),
 			0 0 0 0.5px var(--sep-strong);
 	}
-	.control:hover {
-		background-color: var(--fill-2);
+	@media (hover: hover) {
+		.control:hover {
+			background-color: var(--fill-2);
+		}
 	}
 
 	/*
@@ -676,28 +582,6 @@
 
 	.edge-fade[data-visible='true'] {
 		opacity: 1;
-	}
-
-	.edge-fade-l,
-	.edge-fade-r {
-		transform-origin: center;
-	}
-
-	.edge-fade-l,
-	.edge-fade-t {
-		transform-origin: left center;
-	}
-
-	.edge-fade-r {
-		transform-origin: right center;
-	}
-
-	.edge-fade-t {
-		transform-origin: center top;
-	}
-
-	.edge-fade-b {
-		transform-origin: center bottom;
 	}
 
 	.edge-fade::before {
@@ -803,12 +687,14 @@
 		transform: translateY(-50%) scale(1);
 	}
 
-	.edge-arrow[data-visible='true']:hover {
-		opacity: 1;
-		transform: translateY(-50%) scale(1.1);
+	@media (hover: hover) {
+		.edge-arrow[data-visible='true']:hover {
+			opacity: 1;
+			transform: translateY(-50%) scale(1.1);
+		}
 	}
 
-	.edge-arrow[data-visible='true']:active {
+	.edge-arrow[data-visible='true']:not(:disabled):active {
 		transform: translateY(-50%) scale(0.94);
 	}
 
@@ -833,12 +719,6 @@
 	.app-tabbar,
 	.app-tabbar * {
 		-webkit-user-drag: none;
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.edge-fade {
-			transition: none;
-		}
 	}
 
 	/* Images settle into place instead of popping when they decode. */
@@ -901,84 +781,6 @@
 	}
 
 	/*
-	 * Toolbar scroll edge: content keeps moving behind the floating controls, so
-	 * there is no wide band and no shear line across cards. Only the top few
-	 * pixels dissolve into the canvas, which is all the boundary needs.
-	 *
-	 * It starts at the physical top of the window, not at the toolbar: the status
-	 * bar and the cutout are part of the same glass, so the veil has to cover
-	 * them and dissolve *below* them. Anchored to the toolbar it began with a
-	 * hard edge right under the status bar — unfrosted content above, frosted
-	 * below — which read as the fade having been pushed down.
-	 */
-	.top-fade {
-		position: absolute;
-		inset: 0 0 auto;
-		z-index: 6;
-		pointer-events: none;
-		height: calc(var(--safe-top) + 4.5rem);
-		/* A gradient, not a flat scrim: it is solid where the status bar and the
-		   cutout sit, then dissolves under the toolbar. */
-		background: linear-gradient(
-			to bottom,
-			color-mix(in srgb, var(--bg) 46%, transparent) 0,
-			color-mix(in srgb, var(--bg) 26%, transparent) calc(var(--safe-top) + 1.75rem),
-			transparent 100%
-		);
-		opacity: 0;
-		transition: opacity var(--dur-3) var(--ease-out);
-	}
-
-	/* The frost is a layer of its own so the mask shapes the blur, not the tint. */
-	.top-fade::before {
-		content: '';
-		position: absolute;
-		inset: 0;
-		-webkit-backdrop-filter: blur(5px) saturate(110%);
-		backdrop-filter: blur(5px) saturate(110%);
-		/* Opaque across the status bar, then a dissolve under the toolbar. */
-		-webkit-mask-image: linear-gradient(
-			to bottom,
-			black calc(var(--safe-top) + 0.25rem),
-			transparent
-		);
-		mask-image: linear-gradient(to bottom, black calc(var(--safe-top) + 0.25rem), transparent);
-	}
-
-	.top-fade[data-visible='true'] {
-		opacity: 1;
-	}
-
-	/*
-	 * Lean profile: no blur to hide the boundary, so the veil itself has to do
-	 * the work. It reaches further down and stays nearly solid under the status
-	 * bar, which is what keeps scrolled content from grazing the toolbar.
-	 */
-	[data-perf='low'] .top-fade {
-		height: calc(var(--safe-top) + 5.75rem);
-		background: linear-gradient(
-			to bottom,
-			var(--bg) 0,
-			var(--bg) calc(var(--safe-top) + 0.75rem),
-			color-mix(in srgb, var(--bg) 72%, transparent) calc(var(--safe-top) + 2.5rem),
-			color-mix(in srgb, var(--bg) 24%, transparent) calc(var(--safe-top) + 4.25rem),
-			transparent 100%
-		);
-	}
-
-	[data-perf='low'] .top-fade::before {
-		display: none;
-	}
-
-	.scrollbar-hide {
-		-ms-overflow-style: none;
-		scrollbar-width: none;
-	}
-	.scrollbar-hide::-webkit-scrollbar {
-		display: none;
-	}
-
-	/*
 	 * Return to top. The page scrolls inside the shell's <main>, and a phone
 	 * keeps its tab bar on the bottom edge, so the button waits above the bar
 	 * rather than in the corner the bar already owns.
@@ -1002,16 +804,9 @@
 		pointer-events: auto;
 	}
 
-	/* No tab bar from 48rem up: the corner is free again. */
 	@media (min-width: 48rem) {
 		.scroll-top {
 			bottom: calc(var(--chrome-bottom) + 1rem);
-		}
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.scroll-top {
-			transition: none;
 		}
 	}
 
@@ -1022,7 +817,7 @@
 			color var(--dur-2) var(--ease-out),
 			opacity var(--dur-2) var(--ease-out);
 	}
-	.press:active {
+	.press:not(:disabled):active {
 		scale: 0.96;
 	}
 
@@ -1062,8 +857,10 @@
 			background-color var(--dur-2) var(--ease-out),
 			box-shadow var(--dur-2) var(--ease-out);
 	}
-	.field:hover {
-		background-color: var(--fill-2);
+	@media (hover: hover) {
+		.field:hover {
+			background-color: var(--fill-2);
+		}
 	}
 	.field:focus,
 	.field:focus-within {
@@ -1134,10 +931,6 @@
 		animation: shimmer 1.8s ease-in-out infinite;
 	}
 
-	/*
-	 * Poster caption scrim: the artwork runs to the card edge, and the caption
-	 * sits on a band that darkens, then blurs, then dissolves into the image.
-	 */
 	.poster-scrim,
 	.poster-blur {
 		position: absolute;
@@ -1169,328 +962,6 @@
 
 	[data-perf='low'] .poster-blur {
 		display: none;
-	}
-
-	/*
-	 * Home billboard.
-	 *
-	 * One cinematic surface per page. The poster's own light spills across the
-	 * card as an over-saturated, heavily blurred field; a diagonal scrim keeps
-	 * the copy legible on the poster's side; the open side carries the "up next"
-	 * deck. Only opacity, transform and filter move, so the whole thing stays on
-	 * the compositor, and the lean profile drops the wash outright.
-	 */
-	.billboard {
-		--px: 0;
-		--py: 0;
-		--wash-o: 0.6;
-		--sheen: rgba(0, 0, 0, 0.05);
-		/* The hand's geometry drives the copy's reserved gutter, so the deck can
-		   never overlap the text and the card never carries dead width. */
-		--card: clamp(3.5rem, 4.6vw, 5rem);
-		--fan-count: 3;
-		--fan-overlap: calc(var(--card) * -0.26);
-		--fan-w: calc(var(--fan-count) * var(--card) + (var(--fan-count) - 1) * var(--fan-overlap));
-		position: relative;
-		isolation: isolate;
-	}
-
-	@media (min-width: 80rem) {
-		.billboard {
-			--card: clamp(4.5rem, 8vw, 6rem);
-		}
-	}
-
-	/*
-	 * From 1280 the hand floats in the open side of the panel, so the copy
-	 * column reserves exactly its width plus the gutter and nothing more.
-	 */
-	@media (min-width: 80rem) {
-		.billboard-copy-col {
-			padding: 2rem calc(clamp(1rem, 2.2vw, 2.25rem) + var(--fan-w) + 1.5rem) 2rem 0;
-		}
-	}
-
-	.dark .billboard {
-		--wash-o: 0.8;
-		--sheen: rgba(255, 255, 255, 0.09);
-	}
-
-	/* The ambient field trails the pointer, which reads as depth behind glass. */
-	.billboard-ambient {
-		position: absolute;
-		inset: 0;
-		pointer-events: none;
-		transform: translate3d(calc(var(--px) * -14px), calc(var(--py) * -10px), 0);
-		transition: transform 620ms var(--ease-soft);
-	}
-
-	/* Two layers at most: the incoming cover blooms in as the old one leaves. */
-	.billboard-wash {
-		position: absolute;
-		inset: -14%;
-		animation: wash-in 640ms var(--ease-out) both;
-	}
-
-	.billboard-wash--leaving {
-		animation: wash-out 700ms var(--ease-out) both;
-	}
-
-	/*
-	 * The art is over-saturated and under-exposed before it blurs: a poster is
-	 * mostly paper, and blurring it as-is spreads the paper, not the picture.
-	 * Pushing saturation and pulling exposure first is what makes the field
-	 * read as the film's own light instead of a grey smear.
-	 */
-	.billboard-wash-art {
-		width: 100%;
-		height: 100%;
-		filter: blur(64px) saturate(270%) brightness(0.74) contrast(1.2);
-		opacity: var(--wash-o);
-		transform: scale(1.55);
-	}
-
-	@keyframes wash-in {
-		from {
-			opacity: 0;
-		}
-	}
-
-	@keyframes wash-out {
-		to {
-			opacity: 0;
-		}
-	}
-
-	/* A very slow breath, so the field is alive without ever asking for attention. */
-	@media (prefers-reduced-motion: no-preference) {
-		.billboard-wash-art {
-			animation: wash-drift 36s ease-in-out infinite alternate;
-		}
-
-		@keyframes wash-drift {
-			from {
-				transform: scale(1.5) translate3d(-1.2%, -1%, 0);
-			}
-			to {
-				transform: scale(1.6) translate3d(1.4%, 1%, 0);
-			}
-		}
-	}
-
-	/* Screen glare: a specular highlight that follows the pointer. */
-	.billboard-sheen {
-		position: absolute;
-		inset: 0;
-		pointer-events: none;
-		background: radial-gradient(
-			42% 66% at calc(50% + var(--px) * 44%) calc(50% + var(--py) * 48%),
-			var(--sheen),
-			transparent 72%
-		);
-		opacity: 0;
-		transition: opacity 460ms var(--ease-out);
-	}
-
-	@media (hover: hover) and (pointer: fine) {
-		.billboard:hover .billboard-sheen {
-			opacity: 1;
-		}
-	}
-
-	/* 101deg, not 90: the light falls across the card instead of squaring it off. */
-	.billboard-scrim {
-		position: absolute;
-		inset: 0;
-		pointer-events: none;
-		background: linear-gradient(
-			101deg,
-			var(--bg-elev) 0%,
-			color-mix(in srgb, var(--bg-elev) 84%, transparent) 18%,
-			color-mix(in srgb, var(--bg-elev) 52%, transparent) 40%,
-			color-mix(in srgb, var(--bg-elev) 22%, transparent) 60%,
-			color-mix(in srgb, var(--bg-elev) 6%, transparent) 76%,
-			transparent 92%
-		);
-	}
-
-	/* The poster is the object on the light table: it leans with the pointer. */
-	.billboard-poster {
-		transform: perspective(1000px) rotateY(calc(var(--px) * 8deg)) rotateX(calc(var(--py) * -7deg));
-		transition:
-			transform 620ms var(--ease-soft),
-			scale 320ms var(--ease-standard);
-	}
-
-	@media (hover: hover) and (pointer: fine) {
-		.billboard-poster:hover {
-			scale: 1.02;
-		}
-	}
-
-	[data-perf='low'] .billboard-poster {
-		transform: none;
-	}
-
-	/*
-	 * Once the poster is a full-height spine, its right edge dissolves into the
-	 * field instead of cutting the panel in two: the art hands the eye to the
-	 * copy through its own light.
-	 */
-	@media (min-width: 80rem) {
-		.billboard-poster,
-		.billboard-spine {
-			-webkit-mask-image: linear-gradient(
-				to right,
-				#000 62%,
-				rgba(0, 0, 0, 0.55) 84%,
-				transparent 100%
-			);
-			mask-image: linear-gradient(to right, #000 62%, rgba(0, 0, 0, 0.55) 84%, transparent 100%);
-		}
-	}
-
-	/* Copy re-enters like a focus pull when the billboard cuts to another title. */
-	.billboard-copy {
-		animation: copy-in 420ms var(--ease-out) both;
-	}
-
-	@keyframes copy-in {
-		from {
-			opacity: 0;
-			translate: 0 7px;
-			filter: blur(6px);
-		}
-	}
-
-	/*
-	 * Up next: three titles dealt like a hand of cards, in the open side of the
-	 * billboard. Clicking one promotes it, which is the whole point of the surface.
-	 *
-	 * One markup, two placements: a row tucked under the copy on narrow screens,
-	 * where the card has no spare width, and a floating hand on the open side
-	 * once there is room for it.
-	 */
-	.billboard-fan {
-		display: flex;
-		align-items: center;
-		justify-content: flex-start;
-		margin: 1.15rem 0 0.35rem;
-		padding: 0;
-		list-style: none;
-	}
-
-	@media (min-width: 80rem) {
-		.billboard-fan {
-			position: absolute;
-			top: 50%;
-			right: clamp(1rem, 2.2vw, 2.25rem);
-			margin: 0;
-			translate: 0 -50%;
-		}
-	}
-
-	.billboard-fan-item {
-		--tilt: 0deg;
-		--lift: 0rem;
-		position: relative;
-		margin-left: var(--fan-overlap);
-		transform: translateY(var(--lift)) rotate(var(--tilt));
-		transform-origin: 50% 80%;
-		transition:
-			transform 380ms var(--ease-spring),
-			opacity 240ms var(--ease-standard);
-	}
-
-	.billboard-fan-item:first-child {
-		margin-left: 0;
-	}
-
-	/* Dealt left to right: each card leans a little further open. */
-	.billboard-fan-item:nth-child(1) {
-		--tilt: -9deg;
-		--lift: 0.05rem;
-		z-index: 1;
-	}
-
-	.billboard-fan-item:nth-child(2) {
-		--tilt: -1.5deg;
-		--lift: -0.3rem;
-		z-index: 2;
-	}
-
-	.billboard-fan-item:nth-child(3) {
-		--tilt: 7deg;
-		--lift: 0.1rem;
-		z-index: 3;
-	}
-
-	/* Hovering one card racks focus onto it and lets the others fall back. */
-	@media (hover: hover) and (pointer: fine) {
-		.billboard-fan:has(.billboard-fan-item:hover) .billboard-fan-item:not(:hover) {
-			opacity: 0.45;
-		}
-	}
-
-	.billboard-fan-item:hover,
-	.billboard-fan-item:has(button:focus-visible) {
-		--tilt: 0deg;
-		--lift: -0.6rem;
-		z-index: 4;
-	}
-
-	.billboard-fan-item:hover .billboard-fan-button,
-	.billboard-fan-item:has(button:focus-visible) .billboard-fan-button {
-		scale: 1.06;
-		box-shadow:
-			0 0 0 1px rgba(255, 255, 255, 0.16),
-			0 16px 30px -12px rgba(0, 0, 0, 0.8);
-	}
-
-	.billboard-fan-button {
-		display: block;
-		width: var(--card);
-		aspect-ratio: 2 / 3;
-		overflow: hidden;
-		border-radius: 9px;
-		cursor: pointer;
-		outline: none;
-		transition:
-			scale 380ms var(--ease-spring),
-			box-shadow 240ms var(--ease-standard);
-		box-shadow:
-			0 0 0 1px rgba(255, 255, 255, 0.09),
-			0 10px 24px -10px rgba(0, 0, 0, 0.72);
-	}
-
-	.billboard-fan-button:focus-visible {
-		outline: 2px solid var(--accent);
-		outline-offset: 3px;
-	}
-
-	/*
-	 * Scrolling the billboard away recedes its light, the way leaving the room
-	 * dims an actual screen. Decorative: no fallback where the timeline is absent.
-	 */
-	@supports (animation-timeline: view()) and (animation-range: exit 0%) {
-		@media (prefers-reduced-motion: no-preference) {
-			.billboard {
-				view-timeline: --billboard block;
-			}
-
-			.billboard-ambient {
-				animation: billboard-settle linear both;
-				animation-timeline: --billboard;
-				animation-range: exit 0% exit 55%;
-			}
-		}
-	}
-
-	@keyframes billboard-settle {
-		to {
-			opacity: 0.45;
-			scale: 1.06;
-		}
 	}
 
 	.text-shadow-hero {
@@ -1627,100 +1098,12 @@
 	}
 }
 
-/* Sonner keeps its motion; the surface, type and action follow our system. */
-@layer components {
-	/*
-	 * Sonner writes `--width: 356px` inline on the toaster, so the only way to
-	 * make it follow the viewport is an important declaration. Toaster and
-	 * toast then share one width and cannot disagree about it.
-	 */
-	[data-sonner-toaster] {
-		--width: var(--toast-w) !important;
-	}
-
-	/*
-	 * Sonner's own <=600px mode positions the toaster with left/right insets.
-	 * Our width already tracks the viewport, so let the box stay centred and
-	 * keep both modes identical.
-	 */
-	@media (max-width: 47.99rem) {
-		[data-sonner-toaster] {
-			left: 50% !important;
-			right: auto !important;
-			width: var(--toast-w) !important;
-			transform: translateX(-50%) !important;
-		}
-
-		[data-sonner-toast] {
-			width: var(--toast-w) !important;
-		}
-	}
-
-	/*
-	 * Unstyled toasts: sonner still positions and animates them, we draw them.
-	 * The parts it used to size are the ones a phone needed to be different.
-	 */
-	.app-toast {
-		min-height: 2.875rem;
-		line-height: 1.35;
-	}
-
-	.app-toast [data-content],
-	.app-toast-content {
-		display: flex;
-		flex: 1;
-		min-width: 0;
-		flex-direction: column;
-		gap: 2px;
-	}
-
-	.app-toast-title {
-		font-size: var(--toast-font);
-		font-weight: 500;
-		line-height: 1.38;
-		letter-spacing: -0.003em;
-	}
-
-	.app-toast-desc {
-		font-size: 12.5px;
-		font-weight: 400;
-		line-height: 1.42;
-		color: var(--label-2);
-	}
-
-	.app-toast-icon {
-		display: grid;
-		place-items: center;
-		flex: none;
-		width: 16px;
-		height: 16px;
-	}
-
-	.app-toast-action {
-		margin-left: auto;
-		height: 24px;
-		padding: 0 10px;
-		border-radius: 6px;
-		background: var(--fill);
-		color: var(--label);
-		font-size: 12px;
-		font-weight: 500;
-	}
-
-	.app-toast-cancel {
-		height: 2rem;
-		padding: 0 10px;
-		border-radius: 8px;
-		background: var(--fill);
-		font-size: 12px;
-	}
-}
-
 /* Native <dialog> sheets, restyled to the platform's materials. */
 @layer components {
 	dialog {
 		max-width: min(var(--app-w) - 2rem, 34rem);
 		max-height: calc(var(--app-h) - 2rem);
+		overflow: visible;
 		border: 0;
 		padding: 0;
 		background: transparent;
@@ -1777,8 +1160,8 @@
 		[data-menu],
 		[data-select-list] {
 			transition-property: opacity, translate, scale, display, overlay;
-			transition-duration: var(--dur-3);
-			transition-timing-function: var(--ease-pop);
+			transition-duration: var(--dur-2);
+			transition-timing-function: var(--ease-out);
 			transition-behavior: allow-discrete;
 		}
 

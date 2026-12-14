@@ -85,6 +85,28 @@ export async function resolveEpisodes(source: DownloadableSource): Promise<Episo
 }
 
 /**
+ * The first line of a group that answers with a playlist.
+ *
+ * The source panel's 下载 button asks the group, not one row: the fastest line
+ * can answer with a page or a direct MP4 while a slower one has a real HLS
+ * playlist, and 右键 → 下载 already walks the sources the same way. Only when no
+ * line answers does the caller report that the film has nothing to fetch.
+ */
+export async function resolvePlayableSource<T extends DownloadableSource>(
+	sources: T[]
+): Promise<{ source: T; episodes: Episode[] } | null> {
+	for (const source of sources) {
+		try {
+			const episodes = await resolveEpisodes(source);
+			if (episodes.length > 0) return { source, episodes };
+		} catch (cause) {
+			console.warn('[Downloads] line could not be resolved:', source.source_code, cause);
+		}
+	}
+	return null;
+}
+
+/**
  * Downloads one line's first playable episode: 第01集 for a series, 正片 for a
  * film. Throws a sentence the UI can show when the line has nothing to fetch.
  */

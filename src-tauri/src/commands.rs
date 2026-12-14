@@ -248,6 +248,113 @@ pub async fn fetch_hls_segment(
     Ok(data.to_vec())
 }
 
+/// Estimates the total byte size of an HLS playlist without downloading media.
+///
+/// Resolves a master playlist to its highest-bandwidth variant if needed, then
+/// probes a representative middle segment via `HEAD` / 1-byte `Range` and scales
+/// by the segment count. Falls back to `BANDWIDTH * duration / 8`, or a
+/// conservative bitrate estimate from total `#EXTINF` duration.
+#[tauri::command]
+pub async fn estimate_hls_size(
+    url: String,
+    headers: Option<HashMap<String, String>>,
+) -> Result<Option<u64>, String> {
+    let headers = custom_headers(headers);
+    let (mut text, _) = http::fetch_text_with_headers(&url, None, headers.as_ref())
+        .await
+        .map_err(ipc_message)?;
+    let mut base = url::Url::parse(&url).map_err(|err| err.to_string())?;
+    let mut master_bandwidth: Option<u64> = None;
+
+    if text.contains("#EXT-X-STREAM-INF") {
+        let mut best_bw: u64 = 0;
+        let mut best_uri: Option<String> = None;
+        let mut pending_bw: Option<u64> = None;
+
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(attrs) = line.strip_prefix("#EXT-X-STREAM-INF:") {
+                pending_bw = attrs
+                    .split(',')
+                    .find_map(|part| {
+                        let part = part.trim();
+                        part.strip_prefix("BANDWIDTH=")
+                            .or_else(|| part.strip_prefix("AVERAGE-BANDWIDTH="))
+                    })
+                    .and_then(|val| val.trim().parse::<u64>().ok())
+                    .or(Some(0));
+            } else if !line.starts_with('#') {
+                if let Some(bw) = pending_bw.take() {
+                    if best_uri.is_none() || bw > best_bw {
+                        best_bw = bw;
+                        best_uri = Some(line.to_owned());
+                    }
+                }
+            }
+        }
+
+        if let Some(uri) = best_uri {
+            if best_bw > 0 {
+                master_bandwidth = Some(best_bw);
+            }
+            if let Ok(resolved) = base.join(&uri) {
+                if let Ok((sub_text, _)) =
+                    http::fetch_text_with_headers(resolved.as_str(), None, headers.as_ref()).await
+                {
+                    text = sub_text;
+                    base = resolved;
+                }
+            }
+        }
+    }
+
+    let mut total_duration = 0.0_f64;
+    let mut segments: Vec<String> = Vec::new();
+
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("#EXTINF:") {
+            if let Some(dur_str) = rest.split(',').next() {
+                if let Ok(dur) = dur_str.trim().parse::<f64>() {
+                    if dur.is_finite() && dur > 0.0 {
+                        total_duration += dur;
+                    }
+                }
+            }
+        } else if !line.starts_with('#') {
+            if let Ok(resolved) = base.join(line) {
+                segments.push(resolved.into());
+            }
+        }
+    }
+
+    if !segments.is_empty() {
+        let mid = &segments[segments.len() / 2];
+        if let Some(seg_bytes) = http::probe_content_length(mid, None, headers.as_ref()).await {
+            return Ok(Some(seg_bytes.saturating_mul(segments.len() as u64)));
+        }
+    }
+
+    if let Some(bw) = master_bandwidth {
+        if total_duration > 0.0 {
+            return Ok(Some(((bw as f64 / 8.0) * total_duration) as u64));
+        }
+    }
+
+    if total_duration > 0.0 {
+        // Fallback: ~200 KB/s (~1.6 Mbps), typical for 720p/1080p HLS VOD.
+        return Ok(Some((total_duration * 204_800.0) as u64));
+    }
+
+    Ok(None)
+}
+
 #[tauri::command]
 pub fn preloader_set_workers(count: usize) {
     PRELOADER.set_worker_count(count);
@@ -288,6 +395,11 @@ pub async fn download_list(app: AppHandle) -> Vec<DownloadItem> {
 #[tauri::command]
 pub fn download_cancel(id: String) -> Result<(), String> {
     downloader::cancel(&id)
+}
+
+#[tauri::command]
+pub fn download_resume(app: AppHandle, id: String) -> Result<DownloadItem, String> {
+    downloader::resume(app, &id)
 }
 
 #[tauri::command]

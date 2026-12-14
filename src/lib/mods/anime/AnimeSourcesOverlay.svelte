@@ -107,11 +107,8 @@
 	let dialogEl = $state<HTMLDialogElement | null>(null);
 	/* The detail endpoint fills the synopsis a trending entry does not carry. */
 	let detail = $state<BangumiSubject | null>(null);
-	let detailFade = $state({ start: false, end: false });
-	/* The compact sheet scrolls as one page, so view changes re-anchor it. */
 	let sheetBody = $state<HTMLDivElement | null>(null);
-	let sourcePaneEl = $state<HTMLDivElement | null>(null);
-	let sourceFade = $state({ start: false, end: false });
+	let bodyFade = $state({ start: false, end: false });
 
 	let outcomes = $state<RuleSearchOutcome[]>([]);
 	let searching = $state(false);
@@ -158,6 +155,7 @@
 	const totalItems = $derived(outcomes.reduce((sum, outcome) => sum + outcome.items.length, 0));
 	const hitRules = $derived(outcomes.filter((outcome) => outcome.items.length > 0).length);
 	const failedRules = $derived(outcomes.filter((outcome) => outcome.error).length);
+	const firstHit = $derived(outcomes.find((outcome) => outcome.items.length > 0) ?? null);
 	const rulesLoading = $derived(animeRulesStore.loading && !animeRulesStore.loaded);
 	const searchFailure = $derived(describeAnimeError(searchError));
 	const roadFailure = $derived(describeAnimeError(roadError));
@@ -223,8 +221,12 @@
 	$effect(() => {
 		const dialog = dialogEl;
 		if (!dialog) return;
-		if (open) showDialog(dialog);
-		else hideDialog(dialog);
+		if (open) {
+			showDialog(dialog);
+			dialog.querySelector<HTMLElement>('[data-panel]')?.focus({ preventScroll: true });
+		} else {
+			hideDialog(dialog);
+		}
 	});
 
 	/*
@@ -257,30 +259,6 @@
 		/* A closing panel must not write to a player that is already gone. */
 		token += 1;
 		roadToken += 1;
-	});
-
-	/*
-	 * Below `md` the poster and the list are one scrolling sheet, so opening a
-	 * rule's chapters at the bottom of that page would leave the reader at the
-	 * poster. Re-anchor on each view change; a mouse never needs it.
-	 */
-	$effect(() => {
-		const chapters = picked !== null;
-		/* Tracked so the view re-anchors once the episode grid has arrived. */
-		const loadingChapters = roadsLoading;
-		const body = sheetBody;
-		const pane = sourcePaneEl;
-		if (!body || !pane) return;
-		if (!matchMedia('(max-width: 767.98px)').matches) return;
-		/* An opening sheet stays at the poster until the reader moves. */
-		if (!chapters && !loadingChapters && body.scrollTop === 0) return;
-		untrack(() => {
-			const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-			pane.scrollIntoView({
-				block: chapters || loadingChapters ? 'start' : 'nearest',
-				behavior: reduce ? 'auto' : 'smooth'
-			});
-		});
 	});
 
 	/** Sandboxed detail metadata; a failure leaves the card's own fields in place. */
@@ -334,7 +312,7 @@
 			const result = await animeApi.search(current.title, ids);
 			if (request !== token) return;
 			/* Usable rules first: a failing rule never pushes results down. */
-			outcomes = [...result].sort((a, b) => {
+			outcomes = result.toSorted((a, b) => {
 				const rank = (outcome: RuleSearchOutcome) =>
 					outcome.error ? 2 : outcome.items.length === 0 ? 1 : 0;
 				return rank(a) - rank(b) || a.ruleName.localeCompare(b.ruleName, 'zh-Hans-CN');
@@ -532,7 +510,7 @@
 			cover: current.cover,
 			source: 'bangumi'
 		});
-		toast.success('已添加到收藏');
+		toast.success('已加入收藏');
 	}
 
 	function close() {
@@ -544,182 +522,229 @@
 	bind:this={dialogEl}
 	data-sheet
 	closedby="any"
-	aria-label={subject ? `${subject.title} 番剧片源` : '番剧片源'}
+	aria-label={subject ? `${subject.title} 番剧详情` : '番剧详情'}
 	onclose={close}
-	class="m-auto max-h-[min(50rem,calc(var(--app-h)-1.5rem))] w-[calc(100%-1.5rem)] max-w-[min(56rem,calc(var(--app-w)-3rem))] max-lg:m-0 max-lg:h-[var(--app-h)] max-lg:max-h-none max-lg:w-[var(--app-w)] max-lg:max-w-none"
+	class="m-auto max-h-[min(46rem,calc(var(--app-h)-2rem))] w-[min(42rem,calc(var(--app-w)-2rem))] max-w-none max-sm:m-0 max-sm:h-[var(--app-h)] max-sm:max-h-none max-sm:w-[var(--app-w)]"
 >
 	{#if subject}
 		<div
-			class="flex h-[min(50rem,calc(var(--app-h)-1.5rem))] flex-col overflow-hidden rounded-[18px] border border-sep/80 bg-elev text-label shadow-float max-lg:h-full max-lg:max-h-none max-lg:rounded-none max-lg:border-0"
+			data-panel
+			tabindex="-1"
+			class="anime-glass relative flex max-h-[min(46rem,calc(var(--app-h)-2rem))] flex-col overflow-hidden rounded-[20px] text-label focus-visible:outline-none max-sm:h-full max-sm:max-h-none max-sm:rounded-none"
 			style:view-transition-name={playback ? '' : MORPH.surface}
 		>
-			<header
-				class="flex items-center gap-3 border-b border-sep/60 px-5 py-3 max-lg:pt-[max(0.75rem,var(--safe-top))]"
-			>
-				<div class="min-w-0 flex-1">
-					<p class="truncate text-caption text-label-2">{statusLine}</p>
+			<!-- Full-sheet living cinema aurora behind Liquid Glass -->
+			{#if info?.cover || subject.cover}
+				<div
+					class="sheet-ambient pointer-events-none absolute inset-0 overflow-hidden"
+					aria-hidden="true"
+				>
+					<div class="sheet-aurora-layer">
+						<CachedImage
+							src={info?.cover || subject.cover}
+							alt=""
+							class="sheet-aurora-art size-full object-cover"
+							lazy={false}
+						/>
+					</div>
+					<div class="sheet-aurora-veil"></div>
+					<div class="sheet-specular"></div>
 				</div>
-				<button
-					type="button"
-					aria-pressed={favourited}
-					aria-label={favourited ? '取消收藏' : '添加到收藏'}
-					onclick={toggleFavourite}
-					class="tap press grid size-8 place-items-center rounded-full bg-fill text-label-2 transition-colors hover:text-label pointer-coarse:size-11"
-				>
-					<Heart
-						size={15}
-						weight={favourited ? 'fill' : 'regular'}
-						class={favourited ? 'text-accent' : ''}
-						aria-hidden="true"
-					/>
-				</button>
-				<button
-					type="button"
-					aria-label="关闭"
-					onclick={() => dialogEl && hideDialog(dialogEl)}
-					class="tap press grid size-8 place-items-center rounded-full bg-fill text-label-2 transition-colors hover:text-label pointer-coarse:size-11"
-				>
-					<X size={15} class="pointer-coarse:size-[17px]" aria-hidden="true" />
-				</button>
-			</header>
+			{/if}
 
+			<!-- Floating close button -->
+			<button
+				type="button"
+				aria-label="关闭"
+				onclick={() => dialogEl && hideDialog(dialogEl)}
+				class="press glass absolute top-3.5 right-3.5 z-20 grid size-8 place-items-center rounded-full text-label-2 transition-colors hover:text-label max-sm:top-[max(0.75rem,var(--safe-top))] pointer-coarse:size-11"
+			>
+				<X size={15} weight="bold" aria-hidden="true" />
+			</button>
+
+			<!-- Single unified scroll container -->
 			<div
 				bind:this={sheetBody}
-				class="scrollbar-hide flex min-h-0 flex-1 flex-col max-md:block max-md:overflow-y-auto max-md:overscroll-contain md:flex-row"
+				class="custom-scroll relative z-10 min-h-0 flex-1 overflow-y-auto overscroll-contain"
+				use:scrollEdge={{ onchange: (state) => (bodyFade = state) }}
 			>
-				<!-- The subject pane: the poster is the card, the copy sits on its fade. -->
+				<!-- Ambient cinema hero header: centered on mobile, horizontal on sm+ -->
 				<div
-					class="relative min-w-0 shrink-0 border-sep/60 md:w-[17rem] md:border-r lg:w-[19rem] {picked
-						? 'max-md:hidden'
-						: ''}"
+					class="relative px-5 pt-5 pb-5 max-sm:pt-[max(2.25rem,calc(var(--safe-top)+1.5rem))] sm:px-6 sm:pt-6"
 				>
 					<div
-						class="custom-scroll h-full min-h-0 overflow-y-auto overscroll-contain max-md:h-auto max-md:overflow-visible"
-						use:scrollEdge={{ onchange: (state) => (detailFade = state) }}
+						class="relative flex flex-col items-center text-center sm:flex-row sm:items-start sm:gap-5 sm:pr-10 sm:text-left"
 					>
-						<div class="relative">
+						<div class="relative shrink-0">
+							{#if info?.cover || subject.cover}
+								<div
+									class="sheet-ambient pointer-events-none absolute -inset-3 -z-10 overflow-hidden rounded-[24px] opacity-50 blur-2xl saturate-180 dark:opacity-65"
+									aria-hidden="true"
+								>
+									<CachedImage
+										src={info?.cover || subject.cover}
+										alt=""
+										class="size-full object-cover"
+										lazy={false}
+									/>
+								</div>
+							{/if}
 							<div
-								class="aspect-2/3 max-h-[46vh] w-full overflow-hidden bg-fill-2 md:max-h-none"
+								class="aspect-2/3 w-40 overflow-hidden rounded-[16px] bg-fill-2 shadow-float outline-1 -outline-offset-1 outline-black/10 sm:w-28 sm:rounded-tile dark:outline-white/10"
 								style:view-transition-name={playback ? '' : MORPH.poster}
 							>
 								<CachedImage
-									src={info?.cover ?? subject.cover}
-									alt={info?.title ?? subject.title}
+									src={info?.cover || subject.cover}
+									alt={info?.title || subject.title}
 									class="size-full object-cover"
 									lazy={false}
 								/>
 							</div>
-							<span class="poster-scrim" aria-hidden="true"></span>
-							<span class="poster-blur" aria-hidden="true"></span>
-
-							<div class="absolute inset-x-0 bottom-0 z-1 px-5 pb-4">
-								{#if (info?.score ?? 0) > 0}
-									<p class="text-caption font-semibold text-white/75">
-										Bangumi <span class="tnum text-white">{info?.score.toFixed(1)}</span>
-									</p>
-								{/if}
-								<h2
-									class="mt-1 text-[1.5rem] leading-[1.1] font-bold tracking-[-0.02em] text-balance text-white"
-									style:view-transition-name={playback ? '' : MORPH.title}
-								>
-									{info?.title ?? subject.title}
-								</h2>
-								{#if info?.original && info.original !== info.title}
-									<p class="mt-1 truncate text-caption text-white/60">{info.original}</p>
-								{/if}
-								{#if metaLine}
-									<p class="mt-1.5 text-caption leading-snug text-white/75">{metaLine}</p>
-								{/if}
-							</div>
 						</div>
 
-						<div class="px-5 py-5">
+						<div class="mt-4 w-full min-w-0 flex-1 sm:mt-0 sm:pt-0.5">
+							<div class="flex flex-wrap items-center justify-center gap-2 sm:justify-start">
+								{#if (info?.score ?? 0) > 0}
+									<span
+										class="tnum inline-flex items-center rounded-full bg-accent-soft px-2.5 py-0.5 text-footnote font-semibold text-accent-text"
+									>
+										Bangumi {info?.score.toFixed(1)}
+									</span>
+								{/if}
+								{#if metaLine}
+									<span class="text-footnote text-label-2">{metaLine}</span>
+								{/if}
+							</div>
+
+							<h2
+								class="mt-2 text-title-1 text-balance text-label sm:mt-1.5 sm:text-title-2"
+								style:view-transition-name={playback ? '' : MORPH.title}
+							>
+								{info?.title ?? subject.title}
+							</h2>
+
+							{#if info?.original && info.original !== info.title}
+								<p title={info.original} class="mt-1 truncate text-footnote text-label-3">
+									{info.original}
+								</p>
+							{/if}
+
+							{#if staffLine}
+								<p title={staffLine} class="mt-1.5 line-clamp-2 text-footnote text-label-2">
+									{staffLine}
+								</p>
+							{/if}
+
+							<!-- Primary action row -->
+							<div
+								class="mt-5 flex flex-col gap-2.5 sm:mt-4 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2"
+							>
+								{#if desktop}
+									<button
+										type="button"
+										disabled={searching ||
+											(!picked && !firstHit) ||
+											(Boolean(picked) && roadsLoading)}
+										onclick={() => {
+											if (picked && episodes.length > 0) {
+												play(pickedPlayed?.episode ?? 0);
+											} else if (firstHit) {
+												chooseHit(firstHit, firstHit.items[0]);
+											}
+										}}
+										class="press inline-flex h-12 w-full items-center justify-center gap-2 rounded-full bg-accent px-5 text-headline font-semibold text-accent-label shadow-[inset_0_1px_0_rgba(255,255,255,0.38),0_8px_22px_-8px_rgba(0,0,0,0.45)] transition-[filter,opacity] hover:brightness-105 disabled:opacity-45 sm:h-9 sm:w-auto sm:gap-1.5 sm:px-4.5 sm:text-body"
+									>
+										{#if searching || (picked && roadsLoading)}
+											<span
+												data-spinner
+												class="size-4 animate-spin rounded-full border-2 border-accent-label/30 border-t-accent-label sm:size-3.5"
+												aria-hidden="true"
+											></span>
+											<span>{picked ? '读取剧集…' : '正在查找片源…'}</span>
+										{:else}
+											<Play size={15} weight="fill" class="sm:size-3.5" aria-hidden="true" />
+											<span>{picked && episodes.length > 0 ? '立即播放' : '选集播放'}</span>
+										{/if}
+									</button>
+								{/if}
+
+								<button
+									type="button"
+									aria-pressed={favourited}
+									onclick={toggleFavourite}
+									class="press glass inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-full px-4 text-subhead font-medium text-label transition-colors hover:bg-fill-2 sm:h-9 sm:w-auto"
+								>
+									<Heart
+										size={15}
+										weight={favourited ? 'fill' : 'regular'}
+										class={favourited ? 'text-accent-text' : 'text-label-2'}
+										aria-hidden="true"
+									/>
+									<span>{favourited ? '已收藏' : '收藏'}</span>
+								</button>
+							</div>
+						</div>
+					</div>
+				</div>
+
+				<!-- Body: tags & synopsis + sources/episodes -->
+				<div class="space-y-4 px-5 pb-[max(1.5rem,var(--safe-bottom))] sm:px-6">
+					{#if !picked && (summary || (info && info.tags.length > 0))}
+						<section class="space-y-3 border-t border-sep/60 pt-4">
 							{#if info && info.tags.length > 0}
-								<ul class="flex flex-wrap gap-1" aria-label="标签">
-									{#each info.tags as tag (tag)}
-										<li class="rounded-full bg-fill px-2 py-0.5 text-[10.5px] text-label-2">
+								<ul class="flex flex-wrap gap-1.5" aria-label="标签">
+									{#each info.tags.slice(0, 8) as tag (tag)}
+										<li class="rounded-full bg-fill/80 px-2.5 py-0.5 text-caption text-label-2">
 											{tag}
 										</li>
 									{/each}
 								</ul>
 							{/if}
-
 							{#if summary}
-								<section class="mt-4">
-									<h3 class="mb-1.5 text-caption font-medium text-label-3">简介</h3>
-									<ExpandableText text={summary} />
-								</section>
+								<ExpandableText text={summary} />
 							{/if}
-
-							{#if staffLine}
-								<section class="mt-4">
-									<h3 class="mb-1.5 text-caption font-medium text-label-3">主创</h3>
-									<p class="text-caption leading-relaxed text-label-2">{staffLine}</p>
-								</section>
-							{/if}
-						</div>
-					</div>
-
-					<div
-						class="edge-fade edge-fade-t top-0"
-						style="--edge-color: var(--bg-elev)"
-						data-visible={detailFade.start}
-						aria-hidden="true"
-					></div>
-					<div
-						class="edge-fade edge-fade-b bottom-0"
-						style="--edge-color: var(--bg-elev)"
-						data-visible={detailFade.end}
-						aria-hidden="true"
-					></div>
-				</div>
-
-				<!-- The source pane: rule results, then one rule's chapters. -->
-				<div
-					bind:this={sourcePaneEl}
-					class="relative flex min-h-0 min-w-0 flex-1 flex-col max-md:block max-md:flex-none"
-				>
-					{#if picked}
-						<div class="flex items-center gap-1.5 px-3 pt-3">
-							<button
-								type="button"
-								onclick={backToResults}
-								class="press inline-flex h-8 items-center gap-1 rounded-full px-2 text-[11.5px] font-medium text-label-2 transition-colors hover:bg-fill hover:text-label pointer-coarse:h-11 pointer-coarse:px-3"
-							>
-								<CaretLeft size={11} weight="bold" aria-hidden="true" />
-								返回片源
-							</button>
-							<span class="ml-auto truncate text-[10px] text-label-3">
-								{hostOf(picked.item.source)}
-							</span>
-						</div>
-						<div class="px-5 pt-1">
-							<p class="truncate text-caption text-label-3">{picked.ruleName} 规则</p>
-							<h3 class="mt-0.5 truncate text-title-3 text-label">{picked.item.name}</h3>
-							{#if road && !roadsLoading}
-								<p class="mt-0.5 text-[11px] text-label-3">
-									{road.name} · {episodes.length} 集
-								</p>
-							{/if}
-						</div>
-					{:else}
-						<div class="flex items-center justify-between gap-3 px-5 pt-4 pb-2">
-							<h3 class="text-footnote font-semibold text-label-2">片源</h3>
-							<span class="truncate text-caption text-label-3">
-								{#if searching}
-									正在搜索…
-								{:else if outcomes.length > 0}
-									{failedRules > 0 ? `${failedRules} 条规则失败` : `${hitRules} 条规则命中`}
-								{/if}
-							</span>
-						</div>
+						</section>
 					{/if}
 
-					<div class="relative min-h-0 min-w-0 flex-1 max-md:min-h-0">
-						<div
-							class="custom-scroll h-full min-h-0 overflow-y-auto overscroll-contain px-3 pb-[max(1rem,var(--safe-bottom))] max-md:h-auto max-md:overflow-visible"
-							use:scrollEdge={{ onchange: (state) => (sourceFade = state) }}
-						>
+					<section class="border-t border-sep/60 pt-4">
+						{#if picked}
+							<div class="mb-3 flex items-center gap-2 pr-10">
+								<button
+									type="button"
+									onclick={backToResults}
+									class="press inline-flex h-8 items-center gap-1 rounded-full bg-fill px-3 text-footnote font-medium text-label-2 transition-colors hover:bg-fill-2 hover:text-label pointer-coarse:h-11"
+								>
+									<CaretLeft size={12} weight="bold" aria-hidden="true" />
+									返回片源
+								</button>
+								<span class="ml-auto truncate text-caption text-label-3">
+									{picked.ruleName} · {hostOf(picked.item.source)}
+								</span>
+							</div>
+							<div class="mb-2">
+								<h3 class="truncate text-title-3 text-label">{picked.item.name}</h3>
+								{#if road && !roadsLoading}
+									<p class="mt-0.5 text-footnote text-label-3">
+										{road.name} · {episodes.length} 集
+									</p>
+								{/if}
+							</div>
+						{:else}
+							<div class="mb-2.5 flex items-center justify-between gap-3">
+								<h3 class="text-subhead font-semibold text-label">番剧片源</h3>
+								<span class="truncate text-footnote text-label-3">
+									{#if searching}
+										正在搜索…
+									{:else if outcomes.length > 0}
+										{failedRules > 0 ? `${failedRules} 条规则失败` : `${hitRules} 条规则命中`}
+									{:else}
+										{statusLine}
+									{/if}
+								</span>
+							</div>
+						{/if}
+
+						<div>
 							{#if picked}
 								<!-- Chapters -->
 								{#if roadsLoading}
@@ -842,7 +867,9 @@
 														onclick={() => play(index)}
 														title={name}
 														aria-label={`播放 ${name}`}
-														class="press flex h-9 min-w-0 items-center justify-center gap-1 rounded-[10px] border px-1.5 text-[11.5px] font-medium transition-colors pointer-coarse:h-11 {current
+														aria-current={current ? 'true' : undefined}
+														aria-pressed={current}
+														class="press flex h-9 min-w-0 items-center justify-center gap-1 rounded-[10px] border px-1.5 text-footnote font-medium transition-colors pointer-coarse:h-11 {current
 															? 'border-transparent bg-accent-soft text-accent-text'
 															: 'border-sep/70 bg-fill/40 text-label-2 hover:border-sep hover:bg-fill hover:text-label'}"
 													>
@@ -1055,35 +1082,37 @@
 						</div>
 
 						<div
-							class="edge-fade edge-fade-t top-0 max-md:hidden"
-							style="--edge-color: var(--bg-elev)"
-							data-visible={sourceFade.start}
-							aria-hidden="true"
-						></div>
-						<div
-							class="edge-fade edge-fade-b bottom-0 max-md:hidden"
-							style="--edge-color: var(--bg-elev)"
-							data-visible={sourceFade.end}
-							aria-hidden="true"
-						></div>
-					</div>
-
-					<div class="flex flex-wrap items-center gap-x-1.5 gap-y-1 px-5 py-2.5">
-						<p class="text-[10px] text-label-3">
-							{desktop ? '片源由已启用的番剧规则提供' : '片源由桌面端的番剧规则提供'}
-						</p>
-						{#if desktop && animeRulesStore.loaded}
-							<button
-								type="button"
-								onclick={openSettings}
-								class="press ml-auto text-[10px] font-medium text-label-3 transition-colors hover:text-label pointer-coarse:inline-flex pointer-coarse:h-11 pointer-coarse:items-center"
-							>
-								管理规则
-							</button>
-						{/if}
-					</div>
+							class="mt-4 flex flex-wrap items-center gap-x-1.5 gap-y-1 border-t border-sep/50 pt-3"
+						>
+							<p class="text-caption text-label-3">
+								{desktop ? '片源由已启用的番剧规则提供' : '片源由客户端的番剧规则提供'}
+							</p>
+							{#if desktop && animeRulesStore.loaded}
+								<button
+									type="button"
+									onclick={openSettings}
+									class="press ml-auto text-caption font-medium text-label-3 transition-colors hover:text-label pointer-coarse:inline-flex pointer-coarse:h-11 pointer-coarse:items-center"
+								>
+									管理规则
+								</button>
+							{/if}
+						</div>
+					</section>
 				</div>
 			</div>
+
+			<div
+				class="edge-fade edge-fade-t top-0"
+				style="--edge-color: var(--bg-elev)"
+				data-visible={bodyFade.start}
+				aria-hidden="true"
+			></div>
+			<div
+				class="edge-fade edge-fade-b bottom-0"
+				style="--edge-color: var(--bg-elev)"
+				data-visible={bodyFade.end}
+				aria-hidden="true"
+			></div>
 		</div>
 	{/if}
 </dialog>
@@ -1105,3 +1134,77 @@
 		}}
 	/>
 {/if}
+
+<style>
+	.anime-glass {
+		background-color: var(--glass);
+		-webkit-backdrop-filter: blur(36px) saturate(195%);
+		backdrop-filter: blur(36px) saturate(195%);
+		box-shadow:
+			inset 0 1px 0 var(--glass-highlight),
+			0 0 0 1px var(--glass-line),
+			var(--elevation-float);
+	}
+
+	:global([data-perf='low']) .anime-glass {
+		background-color: var(--bg-elev);
+		-webkit-backdrop-filter: none;
+		backdrop-filter: none;
+	}
+
+	.sheet-aurora-layer {
+		position: absolute;
+		inset: -20%;
+	}
+
+	:global(.sheet-aurora-art) {
+		filter: blur(68px) saturate(220%) contrast(1.12);
+		opacity: 0.24;
+		transform: scale(1.25);
+	}
+
+	:global(.dark) :global(.sheet-aurora-art) {
+		opacity: 0.34;
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		:global(.sheet-aurora-art) {
+			animation: anime-aurora-drift 24s ease-in-out infinite alternate;
+		}
+
+		@keyframes anime-aurora-drift {
+			from {
+				transform: scale(1.22) translate3d(-2%, -1.5%, 0) rotate(-1.5deg);
+			}
+			to {
+				transform: scale(1.34) translate3d(2.5%, 2%, 0) rotate(1.5deg);
+			}
+		}
+	}
+
+	.sheet-aurora-veil {
+		position: absolute;
+		inset: 0;
+		background: linear-gradient(
+			165deg,
+			color-mix(in srgb, var(--glass-strong) 42%, transparent) 0%,
+			color-mix(in srgb, var(--glass-strong) 78%, transparent) 44%,
+			color-mix(in srgb, var(--glass-strong) 94%, transparent) 100%
+		);
+	}
+
+	.sheet-specular {
+		position: absolute;
+		inset: 0;
+		background: radial-gradient(80% 42% at 50% 0%, var(--glass-highlight), transparent 70%);
+		opacity: 0.32;
+	}
+
+	:global(.dark) .sheet-specular {
+		opacity: 0.16;
+	}
+
+	:global([data-perf='low']) .sheet-ambient {
+		display: none;
+	}
+</style>

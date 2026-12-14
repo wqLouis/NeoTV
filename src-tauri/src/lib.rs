@@ -60,6 +60,7 @@ pub fn run() {
             commands::fetch_media_url,
             commands::fetch_hls_m3u8,
             commands::fetch_hls_segment,
+            commands::estimate_hls_size,
             commands::preloader_set_workers,
             commands::preloader_stop,
             commands::preloader_stats,
@@ -92,6 +93,7 @@ pub fn run() {
             commands::download_start,
             commands::download_list,
             commands::download_cancel,
+            commands::download_resume,
             commands::download_remove,
             commands::download_directory,
             commands::download_set_directory,
@@ -110,6 +112,8 @@ pub fn run() {
             app.manage(storage::Storage::new(app_data_dir.clone()));
             app.manage(storage::PinsStorage::new(app_data_dir.clone()));
             app.manage(storage::SpeedCacheStorage::new(app_data_dir));
+
+            media::downloader::recover(app.handle().clone());
 
             if let Some(window) = app.get_webview_window("main") {
                 info!("Window ready at {:?}", window.url());

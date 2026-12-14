@@ -11,6 +11,7 @@
 	import type { DoubanSubject } from '#lib/api/douban';
 	import { settingsStore } from '#lib/stores/settings.svelte';
 	import { searchHistoryStore } from '#lib/stores/search.svelte';
+	import { modalStore } from '#lib/stores/modal.svelte';
 	import { groupByNameAndTags, sortGroupsByScore, type SearchGroup } from '#lib/utils/ranking';
 	import SearchField from '#lib/ui/SearchField.svelte';
 	import SegmentedControl from '#lib/ui/SegmentedControl.svelte';
@@ -34,12 +35,11 @@
 	let submitted = $state('');
 	let loading = $state(false);
 	let hasSearched = $state(false);
+	let searchError = $state(false);
 	let groups = $state<SearchGroup[]>([]);
 	let selected = $state<DoubanSubject | null>(null);
 	let overlayOpen = $state(false);
 	let token = 0;
-
-	const totalLines = $derived(groups.reduce((sum, group) => sum + group.sources.length, 0));
 
 	async function runSearch(term: string) {
 		const cleaned = term.trim();
@@ -47,6 +47,7 @@
 		if (settingsStore.selectedApis.length === 0) {
 			submitted = cleaned;
 			hasSearched = true;
+			searchError = false;
 			groups = [];
 			return;
 		}
@@ -54,6 +55,7 @@
 		const current = ++token;
 		loading = true;
 		hasSearched = true;
+		searchError = false;
 		submitted = cleaned;
 
 		try {
@@ -65,14 +67,26 @@
 				settingsStore.commentaryFilterEnabled
 			);
 			if (current !== token) return;
-			const isMovie = false;
-			groups = sortGroupsByScore(groupByNameAndTags(results), new Map(), cleaned, isMovie, []);
+			groups = sortGroupsByScore(groupByNameAndTags(results), new Map(), cleaned, false, []);
 		} catch (error) {
 			console.error('[Search] Failed:', error);
-			if (current === token) groups = [];
+			if (current === token) {
+				groups = [];
+				searchError = true;
+			}
 		} finally {
 			if (current === token) loading = false;
 		}
+	}
+
+	function confirmClearHistory() {
+		modalStore.show({
+			title: '清空搜索记录',
+			content: `将删除全部 ${searchHistoryStore.items.length} 条最近搜索记录，无法恢复。`,
+			confirmText: '清空记录',
+			cancelText: '取消',
+			onConfirm: () => searchHistoryStore.clear()
+		});
 	}
 
 	/* `?q=` carries the term, `tab=anime` the mode; 影视 is the absent default. */
@@ -149,10 +163,8 @@
 	<header class="mb-4 flex flex-wrap items-end justify-between gap-3">
 		<div>
 			<h1 class="text-title-1 text-label">搜索</h1>
-			<p class="mt-0.5 text-[11px] text-label-3">
-				{tab === 'anime'
-					? '按番剧名搜索 Bangumi，再查找可播放的片源'
-					: '一次搜索，比对所有已启用的片源'}
+			<p class="mt-0.5 text-footnote text-label-3">
+				{tab === 'anime' ? '按中文或日文名搜索番剧' : '搜索电影、剧集或关键词'}
 			</p>
 		</div>
 		<SegmentedControl options={tabOptions} value={tab} onchange={setTab} label="搜索范围" />
@@ -176,8 +188,8 @@
 					<h2 class="text-footnote font-semibold text-label-2">最近搜索</h2>
 					<button
 						type="button"
-						onclick={() => searchHistoryStore.clear()}
-						class="rounded-[4px] px-1.5 py-0.5 text-[11px] text-label-3 transition-colors hover:text-label"
+						onclick={confirmClearHistory}
+						class="inline-flex min-h-7 items-center rounded-control px-2 text-footnote text-label-3 transition-colors hover:text-label pointer-coarse:min-h-11"
 					>
 						清空
 					</button>
@@ -186,16 +198,20 @@
 					{#each searchHistoryStore.items as item (item)}
 						<li>
 							<span
-								class="inline-flex h-[22px] items-center rounded-[5px] border border-sep bg-fill pl-2.5 transition-colors hover:bg-fill-2"
+								class="inline-flex min-h-7 items-center rounded-full border border-sep bg-fill pl-3 transition-colors hover:bg-fill-2 pointer-coarse:min-h-11"
 							>
-								<button type="button" class="text-[11px] text-label" onclick={() => submit(item)}>
+								<button
+									type="button"
+									class="py-1 text-footnote text-label"
+									onclick={() => submit(item)}
+								>
 									{item}
 								</button>
 								<button
 									type="button"
 									aria-label={`删除搜索记录 ${item}`}
 									onclick={() => searchHistoryStore.remove(item)}
-									class="grid size-6 place-items-center rounded-full text-label-3 transition-colors hover:text-label"
+									class="grid size-7 place-items-center rounded-full text-label-3 transition-colors hover:text-label pointer-coarse:size-10"
 								>
 									<X class="size-3" aria-hidden="true" />
 								</button>
@@ -223,6 +239,22 @@
 				</div>
 			{/each}
 		</div>
+	{:else if searchError}
+		<EmptyState
+			icon={FilmSlate}
+			title="搜索失败"
+			description="网络连接异常或片源暂时无响应。检查网络后重试。"
+		>
+			{#snippet action()}
+				<button
+					type="button"
+					onclick={() => void runSearch(submitted)}
+					class="press inline-flex h-9 items-center rounded-control bg-accent px-4 text-subhead font-medium text-accent-label pointer-coarse:h-11"
+				>
+					重试
+				</button>
+			{/snippet}
+		</EmptyState>
 	{:else if groups.length === 0}
 		<EmptyState
 			icon={FilmSlate}
@@ -236,7 +268,7 @@
 			{#snippet action()}
 				<a
 					href={resolve('/settings')}
-					class="press inline-flex h-[26px] items-center rounded-[5px] bg-accent px-3 text-[12px] font-medium text-accent-label"
+					class="press inline-flex h-9 items-center rounded-control bg-accent px-4 text-subhead font-medium text-accent-label pointer-coarse:h-11"
 				>
 					打开设置
 				</a>
@@ -244,12 +276,11 @@
 		</EmptyState>
 	{:else}
 		<div class="mt-6 flex items-baseline justify-between">
-			<p class="text-[11px] text-label-3">
-				<span class="font-medium text-label">{groups.length}</span> 部影片 ·
-				<span class="font-medium text-label">{totalLines}</span> 条线路
+			<p class="tnum text-footnote text-label-3">
+				找到 <span class="font-medium text-label">{groups.length}</span> 部影片
 			</p>
 			{#if query !== submitted}
-				<span class="text-[10px] text-label-3">“{submitted}”</span>
+				<span class="text-footnote text-label-3">“{submitted}”</span>
 			{/if}
 		</div>
 
@@ -259,9 +290,9 @@
 					<button
 						type="button"
 						onclick={() => openGroup(group)}
-						class="group flex w-full items-center gap-3 rounded-[5px] px-2 py-2 text-left transition-colors hover:bg-fill focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+						class="group flex w-full items-center gap-3 rounded-control px-2 py-2 text-left transition-colors hover:bg-fill focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
 					>
-						<div class="aspect-2/3 w-9 shrink-0 overflow-hidden rounded-[4px] bg-fill-2">
+						<div class="aspect-2/3 w-9 shrink-0 overflow-hidden rounded-[5px] bg-fill-2">
 							{#if group.cover}
 								<CachedImage
 									src={group.cover}
@@ -273,25 +304,21 @@
 						</div>
 
 						<div class="min-w-0 flex-1">
-							<p class="truncate text-[12px] font-medium text-label">{group.name}</p>
-							<p class="mt-0.5 truncate text-[10px] text-label-3">
-								{[group.year, group.typeName, `${group.sources.length} 条线路`]
-									.filter(Boolean)
-									.join(' · ')}
+							<p title={group.name} class="truncate text-body font-medium text-label">
+								{group.name}
+							</p>
+							<p
+								title={[group.year, group.typeName].filter(Boolean).join(' · ')}
+								class="mt-0.5 truncate text-footnote text-label-3"
+							>
+								{[group.year, group.typeName].filter(Boolean).join(' · ') || '可播放'}
 							</p>
 						</div>
 
-						<span class="hidden max-w-[14rem] shrink-0 truncate text-[10px] text-label-3 sm:block">
-							{group.sources
-								.slice(0, 3)
-								.map((scored) => scored.result.source_name)
-								.join(' · ')}
-						</span>
-
 						<span
-							class="press grid size-7 shrink-0 place-items-center rounded-[5px] bg-fill text-label-2 transition-colors group-hover:bg-accent group-hover:text-accent-label"
+							class="press grid size-8 shrink-0 place-items-center rounded-control bg-fill text-label-2 transition-colors group-hover:bg-accent group-hover:text-accent-label pointer-coarse:size-10"
 						>
-							<Play size={11} weight="fill" aria-hidden="true" />
+							<Play size={12} weight="fill" aria-hidden="true" />
 						</span>
 					</button>
 				</li>

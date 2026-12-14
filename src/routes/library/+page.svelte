@@ -10,7 +10,13 @@
 	import { TrashSimple } from 'phosphor-svelte';
 	import { X } from 'phosphor-svelte';
 	import { favouritesStore, type FavouriteItem } from '#lib/stores/favourites.svelte';
-	import { historyStore, type HistoryItem } from '#lib/stores/history.svelte';
+	import {
+		historyStore,
+		formatPlaybackTime,
+		playbackPercent,
+		type HistoryItem
+	} from '#lib/stores/history.svelte';
+	import { modalStore } from '#lib/stores/modal.svelte';
 	import type { DoubanSubject } from '#lib/api/douban';
 	import AnimeSourcesOverlay, {
 		type AnimePlayed,
@@ -19,6 +25,7 @@
 	import SegmentedControl from '#lib/ui/SegmentedControl.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
+	import PosterCard from '#lib/ui/PosterCard.svelte';
 	import CachedImage from '#lib/components/CachedImage.svelte';
 	import VideoSourceOverlay from '#lib/components/VideoSourceOverlay.svelte';
 	import DownloadsList from '#lib/components/DownloadsList.svelte';
@@ -129,26 +136,62 @@
 		title: string;
 		cover?: string;
 		episodeIndex?: number;
+		position?: number;
+		duration?: number;
 	}) {
+		const shouldSeek =
+			item.position &&
+			item.position > 3 &&
+			(!item.duration || item.position / item.duration < 0.96);
 		const query = [
 			`id=${encodeURIComponent(item.id)}`,
 			`source=${encodeURIComponent(item.source)}`,
 			`title=${encodeURIComponent(item.title)}`,
 			`cover=${encodeURIComponent(item.cover ?? '')}`,
-			item.episodeIndex !== undefined ? `episodeIndex=${item.episodeIndex}` : ''
+			item.episodeIndex !== undefined ? `episodeIndex=${item.episodeIndex}` : '',
+			shouldSeek ? `position=${Math.floor(item.position!)}` : ''
 		]
 			.filter(Boolean)
 			.join('&');
 		goto(resolve(`/player?${query}`));
 	}
 
-	async function clearHistory() {
-		await historyStore.clear();
+	function historyProgressLabel(item: HistoryItem): string {
+		if (!item.position || item.position < 1) return '';
+		const pct = playbackPercent(item);
+		if (pct !== null && pct >= 96) return '已看完';
+		if (item.duration && item.duration > 0) {
+			return `看到 ${formatPlaybackTime(item.position)} / ${formatPlaybackTime(item.duration)}`;
+		}
+		return `看到 ${formatPlaybackTime(item.position)}`;
+	}
+
+	function clearHistory() {
+		modalStore.show({
+			title: '清空观看记录',
+			content: `将删除全部 ${historyStore.items.length} 条观看记录，无法恢复。`,
+			confirmText: '清空记录',
+			cancelText: '取消',
+			onConfirm: () => {
+				void historyStore.clear();
+				toast.success('已清空观看记录');
+			}
+		});
+	}
+
+	function removeHistory(item: HistoryItem) {
+		historyStore.remove(item.id, item.source, item.episode);
+		toast.success('已移出观看记录', {
+			action: {
+				label: '撤销',
+				onClick: () => void historyStore.add(item)
+			}
+		});
 	}
 
 	function removeFavourite(item: { id: string; title: string; source: string; cover?: string }) {
 		favouritesStore.remove(item.id, item.source);
-		toast.success('已取消收藏', {
+		toast.success('已从收藏移出', {
 			action: {
 				label: '撤销',
 				onClick: () =>
@@ -172,7 +215,7 @@
 	<header class="mb-4 flex flex-wrap items-end justify-between gap-x-3 gap-y-2">
 		<div class="min-w-0">
 			<h1 class="text-title-1 text-label">片库</h1>
-			<p class="mt-0.5 text-[11px] text-label-3">{subtitle}</p>
+			<p class="mt-0.5 text-footnote text-label-3">{subtitle}</p>
 		</div>
 		<SegmentedControl
 			class="shrink-0"
@@ -209,31 +252,53 @@
 				{/snippet}
 			</EmptyState>
 		{/if}
-	{:else}
-		<!-- 清空 belongs to the list, not the header: it clears what it sits on. -->
-		{#if tab === 'history'}
-			<div class="flex items-center justify-between gap-3 px-2 pb-1">
-				<span class="tnum text-caption text-label-3">{items.length} 条记录</span>
-				<button
-					type="button"
-					onclick={clearHistory}
-					class="press control inline-flex h-[22px] items-center gap-1 rounded-[5px] px-2 text-[11px] text-label-2 transition-colors hover:text-label"
-				>
-					<TrashSimple size={11} aria-hidden="true" />
-					清空
-				</button>
-			</div>
-		{/if}
-		<ul class="divide-y divide-sep/60">
-			{#each items as item (item.id + item.source + (item.episode ?? ''))}
-				<li class="group flex items-center gap-2 py-1.5">
+	{:else if tab === 'favourites'}
+		<div class="mt-2 grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-4 md:grid-cols-5">
+			{#each favouritesStore.items as item (item.id + item.source)}
+				<div class="group/fav relative">
+					<PosterCard
+						title={item.title}
+						art={item.cover ?? ''}
+						meta={sourceName(item.source)}
+						onclick={() => openStored(item)}
+					/>
 					<button
 						type="button"
-						onclick={() =>
-							tab === 'favourites' ? openStored(item) : resumeStored(item as HistoryItem)}
-						class="flex min-w-0 flex-1 items-center gap-3 rounded-[5px] px-2 py-1.5 text-left transition-colors hover:bg-fill focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+						aria-label={`从收藏中移除 ${item.title}`}
+						title="移出收藏"
+						onclick={() => removeFavourite(item)}
+						class="show-on-hover press glass absolute top-1.5 left-1.5 grid size-7 place-items-center rounded-full text-label opacity-0 transition-opacity group-focus-within/fav:opacity-100 group-hover/fav:opacity-100 hover:bg-bad hover:text-white pointer-coarse:size-9"
 					>
-						<div class="aspect-2/3 w-9 shrink-0 overflow-hidden rounded-[4px] bg-fill-2">
+						<X size={12} weight="bold" aria-hidden="true" />
+					</button>
+				</div>
+			{/each}
+		</div>
+	{:else}
+		<div class="flex items-center justify-between gap-3 px-1 pb-2">
+			<span class="tnum text-footnote text-label-3">{historyStore.items.length} 条记录</span>
+			<button
+				type="button"
+				onclick={clearHistory}
+				class="press control inline-flex h-7 items-center gap-1 rounded-full px-3 text-footnote text-label-2 transition-colors hover:text-label pointer-coarse:h-11"
+			>
+				<TrashSimple size={12} aria-hidden="true" />
+				清空
+			</button>
+		</div>
+		<ul class="space-y-2">
+			{#each historyStore.items as item (item.id + item.source + (item.episode ?? ''))}
+				<li
+					class="group flex items-center gap-2 rounded-tile border border-sep/60 bg-elev/70 p-2 transition-colors hover:bg-elev"
+				>
+					<button
+						type="button"
+						onclick={() => resumeStored(item)}
+						class="flex min-w-0 flex-1 items-center gap-3 rounded-control text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+					>
+						<div
+							class="aspect-2/3 w-11 shrink-0 overflow-hidden rounded-[7px] bg-fill-2 outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
+						>
 							{#if item.cover}
 								<CachedImage
 									src={item.cover}
@@ -245,42 +310,43 @@
 						</div>
 
 						<div class="min-w-0 flex-1">
-							<p class="truncate text-[12px] font-medium text-label">{item.title}</p>
-							<p class="mt-0.5 truncate text-[10px] text-label-3">
-								{#if tab === 'history'}
-									{[
-										'episode' in item ? item.episode : undefined,
-										'source' in item ? sourceName(item.source) : undefined
-									]
-										.filter(Boolean)
-										.join(' · ') || '已观看'}
-								{:else}
-									{sourceName('source' in item ? item.source : 'douban')} · 已收藏
-								{/if}
+							<p title={item.title} class="truncate text-body font-semibold text-label">
+								{item.title}
 							</p>
+							<p class="tnum mt-0.5 truncate text-footnote text-label-3">
+								{[item.episode, historyProgressLabel(item), sourceName(item.source)]
+									.filter(Boolean)
+									.join(' · ') || '已观看'}
+							</p>
+							{#if playbackPercent(item) !== null}
+								{@const pct = playbackPercent(item) ?? 0}
+								<div
+									class="mt-1.5 h-1 w-full max-w-[14rem] overflow-hidden rounded-full bg-fill-2"
+									aria-hidden="true"
+								>
+									<div
+										class="h-full rounded-full bg-accent transition-[width]"
+										style="width: {pct}%"
+									></div>
+								</div>
+							{/if}
 						</div>
 
 						<span
-							class="press grid size-7 shrink-0 place-items-center rounded-[5px] bg-fill text-label-2 transition-colors group-hover:bg-accent group-hover:text-accent-label"
+							class="press grid size-8 shrink-0 place-items-center rounded-full bg-accent-soft text-accent-text transition-colors group-hover:bg-accent group-hover:text-accent-label pointer-coarse:size-10"
 						>
-							<Play size={11} weight="fill" aria-hidden="true" />
+							<Play size={12} weight="fill" aria-hidden="true" />
 						</span>
 					</button>
 
 					<button
 						type="button"
-						aria-label={`从${tab === 'favourites' ? '收藏' : '历史'}中移除 ${item.title}`}
-						onclick={() =>
-							tab === 'favourites'
-								? removeFavourite(item)
-								: historyStore.remove(
-										item.id,
-										'source' in item ? item.source : '',
-										'episode' in item ? item.episode : undefined
-									)}
-						class="tap press grid size-7 shrink-0 place-items-center rounded-[5px] text-label-3 transition-colors hover:bg-fill hover:text-label"
+						aria-label={`从历史中移除 ${item.title}`}
+						title="移除记录"
+						onclick={() => removeHistory(item)}
+						class="tap press grid size-8 shrink-0 place-items-center rounded-full text-label-3 transition-colors hover:bg-fill hover:text-label pointer-coarse:size-11"
 					>
-						<X size={11} aria-hidden="true" />
+						<X size={13} aria-hidden="true" />
 					</button>
 				</li>
 			{/each}

@@ -1,12 +1,13 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { SvelteSet } from 'svelte/reactivity';
 	import { toast } from 'svelte-sonner';
 	import { resolve as route } from '$app/paths';
 	import { goto } from '$app/navigation';
 	import { isTauri } from '@tauri-apps/api/core';
 	import VideoPlayer from '#lib/components/VideoPlayer.svelte';
-	import { downloadErrorMessage } from '#lib/api/downloads';
 	import EpisodeDownloadPicker from '#lib/components/EpisodeDownloadPicker.svelte';
+	import { estimateHlsSize } from '#lib/utils/hls-estimate';
 	import { downloadsStore } from '#lib/stores/downloads.svelte';
 	import { historyStore } from '#lib/stores/history.svelte';
 	import { settingsStore } from '#lib/stores/settings.svelte';
@@ -54,6 +55,9 @@
 	/* The last episode written to history, so re-resolving the same episode (a
 	   retry, a failed static pass) never writes the same record twice. */
 	let recorded = '';
+	/* Roads that failed to resolve or play, so the automatic walk never bounces
+	   between the same two lines. A manual pick starts a fresh survey. */
+	let failedRoads = new SvelteSet<number>();
 
 	const road = $derived(roads[activeRoad] ?? roads[0] ?? null);
 	const episodes = $derived(
@@ -87,9 +91,8 @@
 	);
 
 	/* A 番剧 is watched in runs too, so the chip asks which episodes. Each one is
-	   resolved through the same rule the player uses, one at a time: the static
-	   pass only — a probe is 25s per episode, which is not something a batch of
-	   twelve should be asked to sit through. */
+	   resolved through the same rule the player uses, one at a time; an episode
+	   already on screen skips the walk because its media is in hand. */
 	let downloadOpen = $state(false);
 	let downloadBusy = $state(false);
 	const pickableEpisodes = $derived(
@@ -105,35 +108,53 @@
 	);
 	/** The picker's footer says what the batch is doing while it resolves. */
 	let downloadProgress = $state('');
+	let estimatedEpisodeBytes = $state<number | null>(null);
+	let estimatingSize = $state(false);
+	let estimateGen = 0;
+
+	$effect(() => {
+		const url = media?.kind === 'hls' ? media.url : '';
+		const headers = media?.kind === 'hls' ? media.headers : undefined;
+		const gen = ++estimateGen;
+		estimatedEpisodeBytes = null;
+		estimatingSize = false;
+		if (!downloadOpen || !url) return;
+		estimatingSize = true;
+		void estimateHlsSize(url, headers).then((bytes) => {
+			if (gen !== estimateGen) return;
+			estimatedEpisodeBytes = bytes;
+			estimatingSize = false;
+		});
+	});
 
 	function openDownload() {
-		if ((road?.urls.length ?? 0) <= 1) {
-			if (media?.kind === 'hls' && media.url) void downloadCurrentEpisode();
-			else downloadOpen = true;
-			return;
-		}
 		downloadOpen = true;
 	}
 
-	/** The episode already on screen needs no resolve: its media is in hand. */
-	async function downloadCurrentEpisode() {
-		if (!media || media.kind !== 'hls') return;
+	/**
+	 * One episode's stream for the downloader. The static pass is cheap; when the
+	 * rule builds the playlist in JavaScript it refuses, and the hidden webview
+	 * sniff is the only way to the same address the player already plays. That
+	 * costs up to 25 s per episode, so the picker's footer keeps saying which
+	 * episode is being resolved instead of leaving the sheet silent.
+	 */
+	async function resolveForDownload(
+		pageUrl: string,
+		onProbe?: () => void
+	): Promise<MediaResolution | null> {
 		try {
-			await downloadsStore.start({
-				url: media.url,
-				title: downloadTitle,
-				source: ruleName,
-				cover: subjectCover,
-				episode: episodeName,
-				headers: media.headers
-			});
-			toast.success('已加入下载', {
-				description: episodeName,
-				action: { label: '查看', onClick: () => goto(route('/downloads')) }
-			});
+			const resolution = await animeApi.media(ruleId, pageUrl);
+			if (resolution.kind === 'hls' && resolution.url) return resolution;
 		} catch (cause) {
-			console.error('[AnimePlayer] download_start failed:', cause);
-			toast.error('无法开始下载', { description: downloadErrorMessage(cause) });
+			console.debug('[AnimePlayer] static pass refused, probing:', cause);
+		}
+		try {
+			onProbe?.();
+			const resolution = await animeApi.probe(ruleId, pageUrl);
+			return resolution.kind === 'hls' && resolution.url ? resolution : null;
+		} catch (cause) {
+			console.warn('[AnimePlayer] probe failed:', cause);
+			return null;
 		}
 	}
 
@@ -153,8 +174,14 @@
 					continue;
 				}
 				try {
-					const resolution = await animeApi.media(ruleId, pageUrl);
-					if (resolution.kind !== 'hls' || !resolution.url) {
+					/* The episode on screen is already resolved: no second sniff. */
+					const resolution =
+						index === activeEpisode && media?.kind === 'hls' && media.url
+							? media
+							: await resolveForDownload(pageUrl, () => {
+									downloadProgress = `正在嗅探 ${position + 1}/${indices.length} · ${label}`;
+								});
+					if (!resolution) {
 						failed += 1;
 						continue;
 					}
@@ -179,12 +206,12 @@
 
 		if (queued === 0) {
 			toast.error('无法开始下载', {
-				description: '这些集需要先播放一次才能嗅探到地址，或换一条线路。'
+				description: '这些集没有解析出可下载的地址，换一条线路再试。'
 			});
 			return;
 		}
 		toast.success(queued > 1 ? `已加入 ${queued} 集下载` : '已加入下载', {
-			description: failed > 0 ? `${failed} 集需要先播放一次才能取得地址` : downloadTitle,
+			description: failed > 0 ? `${failed} 集无法解析播放地址` : downloadTitle,
 			action: { label: '查看', onClick: () => goto(route('/downloads')) }
 		});
 	}
@@ -208,7 +235,55 @@
 		return animeApi.probe(ruleId, pageUrl);
 	}
 
+	let lastPosition = 0;
+	let lastDuration = 0;
+	let lastHistoryWriteAt = 0;
+
+	/** Saved playback position for the currently open anime episode, if not yet finished. */
+	const resumePosition = $derived.by(() => {
+		if (subjectId === undefined) return 0;
+		const entry = historyStore.items.find(
+			(item) =>
+				item.id === String(subjectId) &&
+				item.source === 'bangumi' &&
+				(item.episode ?? null) === (episodeName || null)
+		);
+		if (!entry?.position || entry.position < 3) return 0;
+		if (entry.duration && entry.duration > 0 && entry.position / entry.duration >= 0.96) return 0;
+		return entry.position;
+	});
+
+	function flushAnimeProgress() {
+		if (subjectId === undefined || lastPosition < 3 || lastDuration <= 0) return;
+		const current = roads[activeRoad];
+		const url = current?.urls[activeEpisode];
+		if (!url) return;
+		historyStore.add({
+			id: String(subjectId),
+			title: subjectTitle || title,
+			source: 'bangumi',
+			cover: subjectCover,
+			episode: current ? episodeLabel(current.identifiers, activeEpisode) : undefined,
+			episodeIndex: activeEpisode,
+			ruleId,
+			episodeUrl: url,
+			position: lastPosition,
+			duration: lastDuration
+		});
+		lastHistoryWriteAt = Date.now();
+	}
+
+	function handleTimeUpdate(currentTime: number, duration: number) {
+		if (!Number.isFinite(currentTime) || !Number.isFinite(duration) || duration <= 0) return;
+		lastPosition = currentTime;
+		lastDuration = duration;
+		if (currentTime >= 3 && Date.now() - lastHistoryWriteAt >= 8000) {
+			flushAnimeProgress();
+		}
+	}
+
 	function close() {
+		flushAnimeProgress();
 		token += 1;
 		onclose();
 	}
@@ -235,6 +310,34 @@
 			ruleId,
 			episodeUrl: url
 		});
+	}
+
+	/**
+	 * The next road that has not failed yet, walking forward from the active one
+	 * and wrapping once. `null` means this 番剧 has no line left to try.
+	 */
+	function nextRoad(): number | null {
+		for (let step = 1; step < roads.length; step++) {
+			const index = (activeRoad + step) % roads.length;
+			if (!failedRoads.has(index)) return index;
+		}
+		return null;
+	}
+
+	/**
+	 * A dead line is a detour, not a stop: move to the next road at the same
+	 * point in the run, because 线路 differ in ordering but not in what the
+	 * viewer is watching. The player itself never leaves the screen.
+	 */
+	function walkToNextRoad(reason: string): boolean {
+		const next = nextRoad();
+		if (next === null) return false;
+		activeRoad = next;
+		const count = roads[next]?.urls.length ?? 1;
+		activeEpisode = Math.min(activeEpisode, Math.max(count - 1, 0));
+		toast.error(reason, { description: `正在切换线路：${roads[next].name}` });
+		void resolve(activeEpisode);
+		return true;
 	}
 
 	/**
@@ -270,9 +373,13 @@
 		} catch (cause) {
 			if (request !== token) return;
 			error = toAnimeError(cause);
+			failedRoads.add(activeRoad);
+			/* Another 线路 is the first answer, before the viewer has to read an
+			   error at all. Only an exhausted list earns the report. */
+			if (walkToNextRoad('这条线路解析失败')) return;
 			status = 'error';
 			const described = describeAnimeError(error);
-			toast.error(described.title, { description: '换一条线路或重新选集再试。' });
+			toast.error(described.title, { description: '所有线路都解析不了，可以重试或换一条线路。' });
 		}
 	}
 
@@ -287,10 +394,14 @@
 			activeRoad = next;
 			activeEpisode = 0;
 		}
+		/* A manual pick overrides the automatic walk: forget the lines that
+		   failed, so a later error starts its own survey again. */
+		failedRoads = new SvelteSet();
 		void resolve(activeEpisode);
 	}
 
 	function pickEpisode(index: number) {
+		failedRoads = new SvelteSet();
 		void resolve(index);
 	}
 
@@ -302,12 +413,16 @@
 
 	function handleEpisodeChange(_episode: { episode: string; url: string }, index: number) {
 		if (index === activeEpisode) return;
-		void resolve(index);
+		pickEpisode(index);
 	}
 
 	function handlePlayerError(message: string) {
 		console.error('[AnimePlayer] playback error:', message);
-		toast.error('这条线路放不了', { description: '在播放设置里换一条线路。' });
+		failedRoads.add(activeRoad);
+		if (walkToNextRoad('这条线路放不了')) return;
+		toast.error('所有线路都无法播放', {
+			description: '可以重试，或在播放设置里换一条线路。'
+		});
 	}
 
 	function handleSourceChange(source: { source_code: string }) {
@@ -385,15 +500,22 @@
 		src={media?.url ?? ''}
 		type={media?.kind === 'hls' ? 'hls' : 'native'}
 		poster={subjectCover ?? ''}
+		initialPosition={resumePosition}
 		title={`${title} · ${episodeName}`}
 		{episodes}
 		requestHeaders={media?.headers ?? {}}
 		currentEpisodeIndex={activeEpisode}
+		onTimeUpdate={handleTimeUpdate}
 		onEpisodeChange={handleEpisodeChange}
 		onEnded={handleEnded}
 		onError={handlePlayerError}
 		onReturn={close}
 		resolving={status === 'resolving'}
+		failureMessage={status === 'error' ? described.title : null}
+		onRetry={() => {
+			failedRoads = new SvelteSet();
+			void resolve(activeEpisode);
+		}}
 		availableSources={lineOptions}
 		currentSourceIndex={activeRoad}
 		onSourceChange={handleSourceChange}
@@ -404,8 +526,23 @@
 	<EpisodeDownloadPicker
 		bind:open={downloadOpen}
 		title={downloadTitle}
+		cover={subjectCover || ''}
 		summary={road ? `${road.name} · 共 ${road.urls.length} 集` : ''}
+		sources={roads.map((r, i) => ({
+			id: String(i),
+			label: r.name,
+			detail: `${r.urls.length} 集`
+		}))}
+		selectedSourceId={String(activeRoad)}
+		onSourceChange={(id) => {
+			const idx = Number(id);
+			if (!Number.isNaN(idx) && idx !== activeRoad) {
+				pickRoad(idx);
+			}
+		}}
 		episodes={pickableEpisodes}
+		{estimatedEpisodeBytes}
+		{estimatingSize}
 		busyText={downloadProgress || '正在加入下载…'}
 		onconfirm={queueEpisodes}
 	/>

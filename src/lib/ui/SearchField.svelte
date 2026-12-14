@@ -29,7 +29,7 @@
 	const metrics = {
 		sm: {
 			height: 'h-7',
-			text: 'text-[12.5px]',
+			text: 'text-base sm:text-subhead',
 			icon: 12,
 			pad: 'pl-[26px]',
 			right: 'pr-[27px]',
@@ -37,7 +37,7 @@
 		},
 		md: {
 			height: 'h-9',
-			text: 'text-[13px]',
+			text: 'text-base sm:text-body',
 			icon: 14,
 			pad: 'pl-8',
 			right: 'pr-[31px]',
@@ -121,10 +121,10 @@
 		onkeydown={handleKeydown}
 		class="field {metrics[size].height} {metrics[size].text} {metrics[size].pad} {value
 			? `${metrics[size].right} ${coarseTextPad}`
-			: 'pr-2.5'} w-full rounded-full border-0 text-label outline-none [&::-webkit-search-cancel-button]:hidden"
+			: 'pr-2.5'} w-full rounded-full border border-transparent text-label focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-search-cancel-button]:hidden"
 	/>
 	{#if value}
-		<button type="button" aria-label="清除搜索" tabindex="-1" onclick={clear} class={clearClass}>
+		<button type="button" aria-label="清除搜索" onclick={clear} class={clearClass}>
 			<X size={8} weight="bold" aria-hidden="true" />
 		</button>
 	{/if}

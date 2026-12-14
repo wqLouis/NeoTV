@@ -2,6 +2,7 @@
 	import type { Snippet } from 'svelte';
 	import { tick } from 'svelte';
 	import { CaretLeft, CaretRight } from 'phosphor-svelte';
+	import { prefersReducedMotion } from '#lib/utils/motion';
 
 	let {
 		title,
@@ -52,7 +53,10 @@
 	async function scrollBy(direction: 1 | -1) {
 		const el = scroller;
 		if (!el) return;
-		el.scrollBy({ left: direction * el.clientWidth * 0.82, behavior: 'smooth' });
+		el.scrollBy({
+			left: direction * el.clientWidth * 0.82,
+			behavior: prefersReducedMotion() ? 'auto' : 'smooth'
+		});
 		await tick();
 	}
 </script>
@@ -62,14 +66,14 @@
 		<div class="min-w-0">
 			<h2 class="text-title-3 text-label">{title}</h2>
 			{#if subtitle}
-				<p class="mt-0.5 text-[11px] text-label-3">{subtitle}</p>
+				<p class="mt-0.5 text-footnote text-label-3">{subtitle}</p>
 			{/if}
 		</div>
 		{#if more}
 			<button
 				type="button"
 				onclick={more.onClick}
-				class="shrink-0 rounded-[4px] px-1 py-0.5 text-[11px] font-medium text-label-2 transition-colors hover:text-accent"
+				class="inline-flex min-h-7 shrink-0 items-center rounded-control px-2 text-footnote font-medium text-label-2 transition-colors hover:text-accent-text pointer-coarse:min-h-11"
 			>
 				{more.label ?? '全部'}
 			</button>
@@ -80,7 +84,7 @@
 		<div
 			bind:this={scroller}
 			onscroll={measure}
-			class="scrollbar-hide snap-x-mandatory flex gap-3 overflow-x-auto px-[calc(var(--page-x)+1.5rem)] py-1.5"
+			class="snap-x-mandatory flex gap-3 overflow-x-auto px-[calc(var(--page-x)+1.5rem)] py-1.5"
 			style="margin-inline: calc(var(--page-x) * -1)"
 		>
 			{@render children()}

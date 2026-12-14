@@ -13,7 +13,7 @@
 	 * filter is set, the search endpoint once one is.
 	 */
 	import { untrack } from 'svelte';
-	import { Copy, FilmSlate, MagnifyingGlass, Play } from 'phosphor-svelte';
+	import { FilmSlate, MagnifyingGlass } from 'phosphor-svelte';
 	import {
 		getTrending,
 		searchSubjects,
@@ -21,9 +21,10 @@
 		type BangumiSubject
 	} from '#lib/api/bangumi';
 	import PosterCard from '#lib/ui/PosterCard.svelte';
+	import PosterGrid from '#lib/components/PosterGrid.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import AnimeSourcesOverlay, { type AnimePlayed } from './AnimeSourcesOverlay.svelte';
-	import type { MenuItem } from '#lib/ui/menu-types';
+	import { buildSubjectMenu } from '#lib/utils/subject-menu';
 	import { toast } from 'svelte-sonner';
 
 	let {
@@ -46,10 +47,7 @@
 		onBusy?: (busy: boolean) => void;
 	} = $props();
 
-	/* Rows per request, and how far below the view a page starts loading. */
 	const PAGE_SIZE = 24;
-	const PRELOAD_DISTANCE = 900;
-	/* Two pages in a row with nothing usable ends the run instead of looping. */
 	const DRY_PAGE_LIMIT = 2;
 
 	let items = $state<BangumiSubject[]>([]);
@@ -68,27 +66,12 @@
 	   the header button spinning. */
 	let refreshRunning = false;
 
-	let atEnd = $state(false);
-	let sentinel = $state<HTMLDivElement | null>(null);
-	let gridEl = $state<HTMLDivElement | null>(null);
-	let columns = $state(3);
-
 	let selected = $state<BangumiSubject | null>(null);
 	let overlayOpen = $state(false);
 	let lastPlayed = $state<AnimePlayed | null>(null);
 
-	/*
-	 * Trending is the default view because it needs no query: the tab has to
-	 * show posters before anyone filters. Any real filter — including a sort
-	 * other than 热度 — goes through the search endpoint, which understands them.
-	 */
 	const hasFilters = $derived(tag !== '' || score !== '' || year !== '');
-	/* Chips say "a filter is applied" (the empty state's copy). */
 	const filtered = $derived(hasFilters || sort !== 'heat');
-
-	/* Fill the open cells of the current row, then one whole row. */
-	const skeletonCount = $derived(((columns - (items.length % columns)) % columns) + columns);
-
 	const empty = $derived(!loading && !failed && items.length === 0);
 
 	function stateKey(): string {
@@ -155,7 +138,7 @@
 			/* Newest premiere first; entries without a date sink to the end. */
 			const next =
 				sort === 'date'
-					? [...page].sort((left, right) => (right.airDate || '').localeCompare(left.airDate || ''))
+					? page.toSorted((left, right) => (right.airDate || '').localeCompare(left.airDate || ''))
 					: page;
 
 			offset = start + next.length;
@@ -216,83 +199,19 @@
 		});
 	});
 
-	/* The poster grid's column count, so the last row can be completed. */
-	$effect(() => {
-		const el = gridEl;
-		if (!el) return;
-		const measure = () => {
-			const value = getComputedStyle(el).gridTemplateColumns;
-			columns = Math.max(1, value.split(' ').filter(Boolean).length);
-		};
-		measure();
-		const observer = new ResizeObserver(measure);
-		observer.observe(el);
-		return () => observer.disconnect();
-	});
-
-	/*
-	 * Infinite scroll, rooted at the shell's `<main>`: it is the scroll
-	 * container, and rooting at the viewport lets its clip eat the preload
-	 * margin so the sentinel only fires on its last visible pixel.
-	 */
-	$effect(() => {
-		const el = sentinel;
-		atEnd = false;
-		if (!el) return;
-		const root = el.closest('main');
-		const observer = new IntersectionObserver(
-			(entries) => {
-				atEnd = Boolean(entries[0]?.isIntersecting);
-			},
-			{ root, rootMargin: `${PRELOAD_DISTANCE}px 0px` }
-		);
-		observer.observe(el);
-		return () => observer.disconnect();
-	});
-
-	/* Pulls again whenever a page lands while the sentinel is still in range. */
-	$effect(() => {
-		if (!atEnd || loading || loadingMore || failed || moreFailed || !hasMore) return;
-		void load(false);
-	});
-
 	function openSubject(subject: BangumiSubject) {
 		selected = subject;
 		overlayOpen = true;
 	}
 
-	function ratingOf(subject: BangumiSubject): string {
-		return subject.score > 0 ? subject.score.toFixed(1) : '';
-	}
-
-	function yearOf(subject: BangumiSubject): string {
-		return subject.airDate.slice(0, 4);
-	}
-
-	function genreOf(subject: BangumiSubject): string {
-		return subject.platform || subject.tags[0] || '番剧';
-	}
-
-	function subOf(subject: BangumiSubject): string {
-		return subject.eps > 0 ? `${subject.eps} 集` : '';
-	}
-
-	function menuFor(subject: BangumiSubject): MenuItem[] {
-		return [
-			{ id: 'sources', label: '查找片源', icon: Play, onSelect: () => openSubject(subject) },
-			{
-				id: 'copy',
-				label: '复制片名',
-				icon: Copy,
-				separatorBefore: true,
-				onSelect: () => {
-					navigator.clipboard
-						.writeText(subject.title)
-						.then(() => toast.success('已复制片名'))
-						.catch(() => toast.error('无法访问剪贴板'));
-				}
-			}
-		];
+	function menuFor(subject: BangumiSubject) {
+		return buildSubjectMenu({
+			id: String(subject.id),
+			source: 'bangumi',
+			title: subject.title,
+			cover: subject.cover,
+			onOpen: () => openSubject(subject)
+		});
 	}
 </script>
 
@@ -347,61 +266,28 @@
 		</EmptyState>
 	{/if}
 {:else}
-	<!-- Three across a phone, then one more per breakpoint: the 豆瓣 grid's rhythm. -->
-	<div
-		bind:this={gridEl}
-		class="grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7"
-		aria-busy={loading || loadingMore}
+	<PosterGrid
+		{items}
+		{loading}
+		{loadingMore}
+		{hasMore}
+		{moreFailed}
+		moreErrorText="更多番剧没有载入，网络可能中断了。"
+		onLoadMore={() => void load(false)}
 	>
-		{#if loading && items.length === 0}
-			{#each Array.from({ length: columns * 2 }, (_, i) => `s${i}`) as key (key)}
-				<div>
-					<div class="skeleton aspect-2/3 w-full rounded-tile"></div>
-					<div class="skeleton mt-2 h-3 w-3/4 rounded-full"></div>
-					<div class="skeleton mt-1.5 h-2.5 w-1/2 rounded-full"></div>
-				</div>
-			{/each}
-		{:else}
-			{#each items as subject (subject.id)}
-				<PosterCard
-					title={subject.title}
-					art={subject.cover}
-					rating={ratingOf(subject)}
-					year={yearOf(subject)}
-					genre={genreOf(subject)}
-					sub={subOf(subject)}
-					contextItems={menuFor(subject)}
-					onclick={() => openSubject(subject)}
-				/>
-			{/each}
-			{#if loadingMore}
-				{#each Array.from({ length: skeletonCount }, (_, i) => `m${i}`) as key (key)}
-					<div>
-						<div class="skeleton aspect-2/3 w-full rounded-tile"></div>
-						<div class="skeleton mt-2 h-3 w-3/4 rounded-full"></div>
-						<div class="skeleton mt-1.5 h-2.5 w-1/2 rounded-full"></div>
-					</div>
-				{/each}
-			{/if}
-		{/if}
-	</div>
-
-	<div bind:this={sentinel} class="h-px w-full" aria-hidden="true"></div>
-
-	{#if moreFailed}
-		<div class="flex flex-wrap items-center justify-center gap-3 py-6">
-			<p class="text-footnote text-label-3">更多番剧没有载入，网络可能中断了。</p>
-			<button
-				type="button"
-				onclick={() => void load(false)}
-				class="press h-8 rounded-full border border-sep bg-fill/60 px-3.5 text-[11.5px] font-medium text-label transition-colors hover:bg-fill-2"
-			>
-				重试
-			</button>
-		</div>
-	{:else if !loading && !loadingMore && !hasMore && items.length > 0}
-		<p class="py-6 text-center text-footnote text-label-3">已经到底了</p>
-	{/if}
+		{#snippet card(subject)}
+			<PosterCard
+				title={subject.title}
+				art={subject.cover}
+				rating={subject.score > 0 ? subject.score.toFixed(1) : ''}
+				year={subject.airDate.slice(0, 4)}
+				genre={subject.platform || subject.tags[0] || '番剧'}
+				sub={subject.eps > 0 ? `${subject.eps} 集` : ''}
+				contextItems={menuFor(subject)}
+				onclick={() => openSubject(subject)}
+			/>
+		{/snippet}
+	</PosterGrid>
 {/if}
 
 <AnimeSourcesOverlay bind:open={overlayOpen} subject={selected} bind:played={lastPlayed} />

@@ -52,12 +52,12 @@
 		aria-invalid={error ? 'true' : undefined}
 		aria-describedby={describedBy || undefined}
 		onkeydown={handleKeydown}
-		class="field h-8 w-full rounded-[8px] border-0 px-2.5 text-[13px] text-label outline-none disabled:opacity-40 {monospace
-			? 'font-mono text-[12px]'
+		class="field h-8 w-full rounded-control border border-transparent px-2.5 text-base text-label focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40 sm:text-body {monospace
+			? 'font-mono sm:text-subhead'
 			: ''}"
 	/>
 	{#if error}
-		<p id="{uid}-error" class="text-footnote text-bad" role="alert">{error}</p>
+		<p id="{uid}-error" class="text-footnote text-bad-text" role="alert">{error}</p>
 	{:else if description}
 		<p id="{uid}-help" class="text-footnote text-label-3">{description}</p>
 	{/if}

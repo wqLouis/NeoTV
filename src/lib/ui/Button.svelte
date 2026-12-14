@@ -37,10 +37,10 @@
 	};
 
 	const sizes: Record<Size, string> = {
-		sm: 'h-7 rounded-[7px] px-3 text-[11px]',
-		md: 'h-8 rounded-[8px] px-3.5 text-[12px]',
-		lg: 'h-10 rounded-[10px] px-5 text-[13px]',
-		icon: 'size-8 rounded-[8px]'
+		sm: 'h-7 rounded-control px-3 text-footnote pointer-coarse:min-h-11',
+		md: 'h-8 rounded-control px-3.5 text-subhead pointer-coarse:min-h-11',
+		lg: 'h-10 rounded-tile px-5 text-body pointer-coarse:min-h-11',
+		icon: 'size-8 rounded-control pointer-coarse:size-11'
 	};
 </script>
 
