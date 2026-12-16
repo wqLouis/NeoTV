@@ -1,0 +1,76 @@
+[package]
+name = "neotv-gpui"
+version = "0.2.7"
+description = "NeoTV — fully native GPUI rewrite"
+authors = ["wqlouis"]
+license = "Apache-2.0"
+edition = "2024"
+
+[[bin]]
+name = "neotv"
+path = "src/main.rs"
+
+[dependencies]
+# --- Native UI ------------------------------------------------------------
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["wayland"] }
+
+# --- Playback -------------------------------------------------------------
+libmpv2-sys = "4.0.1"
+
+# --- Serialization --------------------------------------------------------
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# --- Async runtime / HTTP -------------------------------------------------
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "fs", "process", "sync", "time"] }
+reqwest = { version = "0.13", default-features = false, features = [
+    "json", "query", "form", "rustls", "gzip", "brotli", "http2", "charset", "system-proxy",
+] }
+bytes = { version = "1", features = ["serde"] }
+
+# --- Errors / logging -----------------------------------------------------
+thiserror = "2"
+log = "0.4"
+env_logger = "0.11"
+
+# --- Performance plumbing -------------------------------------------------
+moka = { version = "0.12", features = ["sync"] }
+arc-swap = "1.9"
+parking_lot = "0.13"
+backon = { version = "1", features = ["tokio-sleep"] }
+phf = { version = "0.14", features = ["macros"] }
+m3u8-rs = "6"
+sha2 = "0.11"
+hex = "0.4"
+rmp-serde = "1.3"
+
+# --- Offline downloads: HLS -> MP4 in-process -----------------------------
+mpeg2ts-reader = "0.18"
+aes = "0.8"
+cbc = "0.1"
+
+# --- Misc -----------------------------------------------------------------
+url = "2.5"
+dirs = "7"
+base64 = "0.23"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+smallvec = "1"
+
+# --- Anime mod: Kazumi-compatible rule engine -----------------------------
+html5ever = "0.40"
+markup5ever_rcdom = "0.40"
+sxd-document = "0.3"
+sxd-xpath = "0.4"
+encoding_rs = "0.8"
+chardetng = "1.0"
+regex = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+[dev-dependencies]
+tempfile = "3"
