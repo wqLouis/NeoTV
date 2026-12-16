@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - 'v*'
+      # Experimental GPUI tags are built by build-gpui-experimental.yml.
+      - '!v*experimental*'
   workflow_dispatch:
 
 permissions:

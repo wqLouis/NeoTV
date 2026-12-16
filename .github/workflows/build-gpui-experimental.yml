@@ -1,0 +1,92 @@
+name: Build GPUI Experimental
+
+on:
+  push:
+    tags:
+      - 'v*experimental'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpui-experimental-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  build-linux:
+    name: 'GPUI Linux (x86_64, experimental)'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install Rust (nightly)
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Cache Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: gpui -> target
+          key: gpui-linux-x86_64-experimental
+
+      - name: Install system dependencies (GPUI + libmpv)
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            pkg-config \
+            libmpv-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcb-xkb-dev \
+            libxcb-cursor-dev \
+            libvulkan-dev \
+            libegl1-mesa-dev \
+            libgl1-mesa-dev
+
+      - name: Build GPUI binary
+        shell: bash
+        working-directory: gpui
+        run: |
+          set -o pipefail
+          cargo build --release --locked --target x86_64-unknown-linux-gnu 2>&1 | tee -a ../build-gpui-linux.log
+
+      - name: Collect artifact
+        shell: bash
+        run: |
+          mkdir -p dist-gpui-linux
+          cp gpui/target/x86_64-unknown-linux-gnu/release/neotv \
+            "dist-gpui-linux/neotv-gpui-${GITHUB_REF_NAME}-linux-x86_64"
+          chmod +x "dist-gpui-linux/neotv-gpui-${GITHUB_REF_NAME}-linux-x86_64"
+          ls -lh dist-gpui-linux
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: build-log-gpui-linux
+          path: build-gpui-linux.log
+          if-no-files-found: ignore
+
+      - name: Upload GPUI Linux artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: NeoTV-gpui-linux-experimental
+          path: dist-gpui-linux/*
+          if-no-files-found: error
+          compression-level: 0
