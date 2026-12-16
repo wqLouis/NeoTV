@@ -17,8 +17,7 @@ use crate::app::NeoApp;
 use crate::theme::Theme;
 use crate::ui::effects::shimmer;
 pub use crate::ui::effects::{
-    SPRING_150, SPRING_240, SPRING_320, SPRING_460, SPRING_620, ease_out_css as ease_out,
-    fade_in_css, opacity_spring, rise_in_css,
+    SPRING_150, SPRING_240, SPRING_320, ease_out_css as ease_out, fade_in_css, rise_in_css,
 };
 
 // CSS motion tokens are re-exported from `crate::ui::effects`.
@@ -27,48 +26,17 @@ pub use crate::ui::effects::{
 // Interaction / async coordination state
 // ---------------------------------------------------------------------------
 
-#[derive(Clone)]
-pub struct LeavingWash {
-    pub cover: String,
-    pub referer: Option<String>,
-    pub cut: u64,
-}
-
-pub struct WashState {
-    pub last_id: Option<String>,
-    pub last_cover: Option<String>,
-    pub last_referer: Option<String>,
-    pub leaving: Option<LeavingWash>,
-    pub cut: u64,
-}
-
-impl Default for WashState {
-    fn default() -> Self {
-        Self {
-            last_id: None,
-            last_cover: None,
-            last_referer: None,
-            leaving: None,
-            cut: 0,
-        }
-    }
-}
-
 pub struct UiState {
     pub hovered: HashSet<String>,
     pub fan_hovered: Option<String>,
     pub shelf_hovered: HashSet<String>,
     pub shelves: HashMap<String, ScrollHandle>,
     pub shelf_scroll_gen: HashMap<String, u64>,
-    pub wash: WashState,
     pub douban_pending: HashSet<String>,
     pub douban_tokens: HashMap<String, u64>,
     pub prefetch_scheduled: bool,
     pub anime_token: u64,
     pub anime_pending: bool,
-    pub panel_bounds: Option<gpui::Bounds<gpui::Pixels>>,
-    pub pointer: (f32, f32),
-    pub pointer_active: bool,
 }
 
 impl Default for UiState {
@@ -79,15 +47,11 @@ impl Default for UiState {
             shelf_hovered: HashSet::new(),
             shelves: HashMap::new(),
             shelf_scroll_gen: HashMap::new(),
-            wash: WashState::default(),
             douban_pending: HashSet::new(),
             douban_tokens: HashMap::new(),
             prefetch_scheduled: false,
             anime_token: 0,
             anime_pending: false,
-            panel_bounds: None,
-            pointer: (0.0, 0.0),
-            pointer_active: false,
         }
     }
 }
@@ -127,8 +91,6 @@ pub fn clear_content_interaction() {
             .retain(|key| !key.starts_with("poster-") && !key.starts_with("billboard-"));
         s.fan_hovered = None;
         s.shelf_hovered.clear();
-        s.pointer = (0.0, 0.0);
-        s.pointer_active = false;
     });
 }
 
@@ -251,95 +213,7 @@ pub fn scroll_shelf(
     .detach();
 }
 
-// ---------------------------------------------------------------------------
-// Billboard wash / pointer
-// ---------------------------------------------------------------------------
-
-pub fn sync_wash(id: &str, cover: &str, referer: Option<&str>) -> Option<u64> {
-    with_ui(|s| {
-        let mut new_cut = None;
-        if let Some(last_cover) = s.wash.last_cover.clone()
-            && last_cover != cover
-        {
-            s.wash.cut += 1;
-            new_cut = Some(s.wash.cut);
-            s.wash.leaving = Some(LeavingWash {
-                cover: last_cover,
-                referer: s.wash.last_referer.clone(),
-                cut: s.wash.cut,
-            });
-        }
-        s.wash.last_id = Some(id.to_owned());
-        s.wash.last_cover = Some(cover.to_owned());
-        s.wash.last_referer = referer.map(str::to_owned);
-        new_cut
-    })
-}
-
-pub fn leaving_wash() -> Option<LeavingWash> {
-    with_ui(|s| s.wash.leaving.clone())
-}
-
-pub fn clear_leaving_wash(cut: u64) {
-    with_ui(|s| {
-        if s.wash.cut == cut {
-            s.wash.leaving = None;
-        }
-    });
-}
-
-pub fn reset_wash() {
-    with_ui(|s| {
-        s.wash = WashState::default();
-    });
-}
-
-pub fn record_panel_bounds(bounds: gpui::Bounds<gpui::Pixels>) {
-    with_ui(|s| s.panel_bounds = Some(bounds));
-}
-
-pub fn update_pointer(position: gpui::Point<gpui::Pixels>, cx: &mut App) {
-    let bounds = with_ui(|s| s.panel_bounds);
-    let Some(bounds) = bounds else {
-        return;
-    };
-    if bounds.size.width <= px(0.0) || bounds.size.height <= px(0.0) {
-        return;
-    }
-    let nx = (((f32::from(position.x - bounds.origin.x) / f32::from(bounds.size.width)) - 0.5)
-        * 2.0)
-        .clamp(-1.0, 1.0);
-    let ny = (((f32::from(position.y - bounds.origin.y) / f32::from(bounds.size.height)) - 0.5)
-        * 2.0)
-        .clamp(-1.0, 1.0);
-    let changed = with_ui(|s| {
-        let changed = (s.pointer.0 - nx).abs() > 0.001
-            || (s.pointer.1 - ny).abs() > 0.001
-            || !s.pointer_active;
-        s.pointer = (nx, ny);
-        s.pointer_active = true;
-        changed
-    });
-    if changed {
-        refresh(cx);
-    }
-}
-
-pub fn clear_pointer(cx: &mut App) {
-    let changed = with_ui(|s| {
-        let changed = s.pointer_active || s.pointer != (0.0, 0.0);
-        s.pointer = (0.0, 0.0);
-        s.pointer_active = false;
-        changed
-    });
-    if changed {
-        refresh(cx);
-    }
-}
-
-pub fn pointer() -> (f32, f32, bool) {
-    with_ui(|s| (s.pointer.0, s.pointer.1, s.pointer_active))
-}
+pub fn reset_wash() {}
 
 // ---------------------------------------------------------------------------
 // Loading / request coordination
@@ -577,57 +451,6 @@ pub fn scaled_cover_paint(
                 origin: point(
                     base.origin.x + (base.size.width - new_size.width) / 2.0,
                     base.origin.y + (base.size.height - new_size.height) / 2.0,
-                ),
-                size: new_size,
-            };
-            let r = radius;
-            let corners = Corners {
-                top_left: r,
-                top_right: r,
-                bottom_right: r,
-                bottom_left: r,
-            };
-            let _ = window.paint_image(bounds, image_bounds, corners, data, 0, false);
-        },
-    )
-    .size_full()
-}
-
-/// Paint the ambient wash with pointer parallax. The cells are updated by
-/// spring wrappers using `effects::animate_spring`.
-pub fn ambient_paint(
-    data: std::sync::Arc<gpui::RenderImage>,
-    radius: gpui::Pixels,
-    pointer_x: Rc<Cell<f32>>,
-    pointer_y: Rc<Cell<f32>>,
-    drift_phase: Rc<Cell<f32>>,
-) -> impl IntoElement {
-    gpui::canvas(
-        move |bounds, _, _| bounds,
-        move |bounds, _, window, _| {
-            record_panel_bounds(bounds);
-            let size = data.size(0);
-            let iw = size.width.0 as f32;
-            let ih = size.height.0 as f32;
-            if iw <= 0.0 || ih <= 0.0 {
-                return;
-            }
-            let base = cover_bounds(bounds, (iw, ih));
-            let phase = drift_phase.get();
-            let wave = phase * std::f32::consts::TAU;
-            let zoom = 1.0 + 0.035 * (wave * 0.5).sin();
-            let s = 1.28 * 1.55 * zoom;
-            let new_size = gpui::size(base.size.width * s, base.size.height * s);
-            let drift_x = f32::from(bounds.size.width) * 0.018 * wave.sin();
-            let drift_y = f32::from(bounds.size.height) * 0.012 * (wave * 0.7 + 0.6).cos();
-            let shift_x =
-                f32::from(bounds.size.width) * (-0.012 * 1.55) + pointer_x.get() * -14.0 + drift_x;
-            let shift_y =
-                f32::from(bounds.size.height) * (-0.010 * 1.55) + pointer_y.get() * -10.0 + drift_y;
-            let image_bounds = gpui::Bounds {
-                origin: point(
-                    base.origin.x + (base.size.width - new_size.width) / 2.0 + px(shift_x),
-                    base.origin.y + (base.size.height - new_size.height) / 2.0 + px(shift_y),
                 ),
                 size: new_size,
             };

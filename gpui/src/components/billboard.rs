@@ -14,7 +14,7 @@ use gpui::{
 use crate::app::NeoApp;
 use crate::components::cached_image::{cover_image, want_image};
 use crate::screens::home::support::{
-    self, SPRING_150, SPRING_320, SPRING_460, SPRING_620, brightness, elevation_float,
+    self, SPRING_150, SPRING_320, brightness, elevation_float,
     elevation_panel, glass_shadow,
 };
 use crate::theme::Theme;
